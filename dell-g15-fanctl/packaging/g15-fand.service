@@ -1,0 +1,21 @@
+[Unit]
+Description=Dell G15 Thermal & Fan Control Daemon
+After=multi-user.target
+Wants=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/g15-fand --socket /run/g15-fand/control.sock --config /etc/g15-fand/config.toml --group wheel
+RuntimeDirectory=g15-fand
+RuntimeDirectoryMode=0755
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+KillSignal=SIGTERM
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/g15-core",
+    "crates/g15-fand",
+    "crates/g15-cli",
+    "crates/g15-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ctrlc = { version = "3.4", features = ["termination"] }
+clap = { version = "4.5", features = ["derive"] }
+nix = { version = "0.29", features = ["user", "fs"] }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+egui = "0.31"
+g15-core = { path = "crates/g15-core" }

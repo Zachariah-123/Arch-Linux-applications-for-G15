@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=G15 Thermal Studio
+GenericName=Fan & Thermal Controller
+Comment=Full fan speed, curve, and thermal profile control for Dell G15 laptops
+Exec=/usr/local/bin/g15-ui
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;HardwareSettings;Monitor;
+Keywords=dell;g15;fan;thermal;temperature;cooling;alienware;

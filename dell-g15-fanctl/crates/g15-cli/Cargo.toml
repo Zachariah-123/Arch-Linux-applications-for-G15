@@ -1,0 +1,11 @@
+[package]
+name = "g15-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+g15-core.workspace = true
+serde_json.workspace = true

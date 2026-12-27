@@ -1,0 +1,14 @@
+# Target & build artifacts
+**/target/
+*.sock
+*.tmp
+*.log
+*.swp
+*~
+.DS_Store
+
+# Local environment / IDE
+.env
+.env.local
+.vscode/
+.idea/

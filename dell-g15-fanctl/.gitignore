@@ -1,0 +1,6 @@
+/target/
+*.sock
+*.tmp
+*.log
+.DS_Store
+*~
