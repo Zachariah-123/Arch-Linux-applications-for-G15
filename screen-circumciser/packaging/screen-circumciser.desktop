@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Screen Circumciser
+GenericName=Screenshot & Markup Tool
+Comment=Windows 11 Snipping Tool equivalent in Rust for Arch Linux / Hyprland
+Exec=/usr/local/bin/screen-circumciser
+Icon=applets-screenshooter
+Terminal=false
+Categories=Utility;Graphics;Photography;
+Keywords=screenshot;snip;snipping;capture;markup;annotate;hyprland;wayland;

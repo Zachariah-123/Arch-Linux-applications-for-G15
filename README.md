@@ -7,6 +7,7 @@ A collection of native **Rust** utilities and desktop applications built specifi
 | App | Description | Tech |
 |---|---|---|
 | [`dell-g15-fanctl`](./dell-g15-fanctl) | **G15 Thermal Studio** — Full per-fan speed control, custom drag-and-drop fan curves with hysteresis, platform profiles (`alienware_wmi` WMAX), emergency thermal override, live telemetry charts, systemd daemon, and Hyprland-ready CLI. | Rust, `egui`/`eframe`, systemd |
+| [`screen-circumciser`](./screen-circumciser) | **Screen Circumciser** — Native Windows 11 Snipping Tool clone for Arch Linux / Hyprland with Rectangle, Freeform, Window & Fullscreen capture, delay timer, pen/highlighter/shapes/text/redact/crop/rotate markup, eyedropper, and clipboard/PNG/JPG export. | Rust, `egui`/`eframe`, `grim`, `hyprctl` |
 
 ## Repository Structure
 
@@ -19,6 +20,10 @@ Arch-Linux-applications-for-G15/
 │   │   ├── g15-cli/     # Scriptable CLI client (Hyprland / Waybar ready)
 │   │   └── g15-ui/      # Native Wayland/X11 GUI
 │   ├── packaging/       # systemd unit, .desktop file, install/uninstall scripts
+│   └── README.md
+├── screen-circumciser/
+│   ├── src/             # Capture overlay, annotation rasterizer, clipboard, UI
+│   ├── packaging/       # .desktop file, install/uninstall scripts
 │   └── README.md
 ├── LICENSE
 └── README.md
