@@ -115,6 +115,7 @@ pub struct AppConfig {
     pub default_format: String,
     pub show_outline: bool,
     pub confirm_discard: bool,
+    pub include_cursor: bool,
 }
 
 impl Default for AppConfig {
@@ -131,6 +132,7 @@ impl Default for AppConfig {
             default_format: "png".to_string(),
             show_outline: false,
             confirm_discard: false,
+            include_cursor: true,
         }
     }
 }

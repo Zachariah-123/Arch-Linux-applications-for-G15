@@ -49,8 +49,18 @@ screen-circumciser --open img.png
 screen-circumciser --demo       # Launch with simulated desktop screenshot
 ```
 
-Example Hyprland config (`~/.config/hypr/hyprland.conf`):
-```ini
-bind = SUPER SHIFT, S, exec, screen-circumciser --rect
-bind = , Print, exec, screen-circumciser --full
+Example Hyprland Lua config (`~/.config/hypr/hyprland.lua`):
+```lua
+-- Open Screen Circumciser as a centered floating window
+hl.window_rule({
+    name   = "screen-circumciser-float",
+    match  = { class = "^screen-circumciser$", fullscreen = false },
+    float  = true,
+    center = true,
+    size   = { 1080, 720 },
+})
+
+-- Keybinds (captures EVERYTHING on screen before opening any window)
+hl.bind("Print", hl.dsp.exec_cmd("screen-circumciser --full"))
+hl.bind("SUPER + SHIFT + P", hl.dsp.exec_cmd("screen-circumciser --rect"))
 ```

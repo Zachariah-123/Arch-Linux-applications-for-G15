@@ -51,6 +51,7 @@ struct PendingCapture {
     mode: CaptureMode,
     ready_at: Instant,
     hidden_at: Option<Instant>,
+    hypr_handle: Option<capture::HiddenWindowHandle>,
 }
 
 struct OverlayState {
@@ -124,10 +125,16 @@ struct SnipApp {
 }
 
 impl SnipApp {
-    fn new(cc: &eframe::CreationContext<'_>, args: &Args) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        args: &Args,
+        pre_captured: Option<(CaptureMode, capture::FullCapture)>,
+    ) -> Self {
         theme::apply_theme(&cc.egui_ctx);
         let config = AppConfig::load();
-        let startup_action = if args.rect {
+        let startup_action = if pre_captured.is_some() {
+            None
+        } else if args.rect {
             Some(CaptureMode::Rectangle)
         } else if args.freeform {
             Some(CaptureMode::Freeform)
@@ -173,7 +180,26 @@ impl SnipApp {
         };
 
         app.refresh_recents();
-        if let Some(path) = &args.open {
+        if let Some((mode, full)) = pre_captured {
+            if mode == CaptureMode::Fullscreen {
+                app.finalize_capture(&cc.egui_ctx, full.image);
+            } else {
+                let ci = Self::rgba_to_color_image(&full.image);
+                let tex = cc.egui_ctx.load_texture("snip_overlay", ci, TextureOptions::LINEAR);
+                app.overlay = Some(OverlayState {
+                    mode,
+                    full_image: full.image,
+                    texture: tex,
+                    windows: full.windows,
+                    drag_start: None,
+                    drag_curr: None,
+                    lasso: Vec::new(),
+                    hovered_window: None,
+                });
+                cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+                cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        } else if let Some(path) = &args.open {
             app.open_image_file(&cc.egui_ctx, path);
         } else if args.demo && startup_action.is_none() {
             let demo = capture::demo_screenshot();
@@ -262,24 +288,38 @@ impl SnipApp {
             mode,
             ready_at: now + Duration::from_secs(delay as u64),
             hidden_at: None,
+            hypr_handle: None,
         });
         ctx.request_repaint();
     }
 
-    fn execute_capture(&mut self, ctx: &egui::Context, mode: CaptureMode) {
+    fn execute_capture(
+        &mut self,
+        ctx: &egui::Context,
+        mode: CaptureMode,
+        hypr_handle: Option<capture::HiddenWindowHandle>,
+    ) {
         let cap = if self.demo_mode {
             Ok(capture::demo_screenshot())
         } else {
-            capture::capture_screen_for_overlay()
+            capture::capture_screen_for_overlay(self.config.include_cursor)
         };
 
-        // Restore window & switch to fullscreen overlay (or straight into editor for Fullscreen mode)
+        // Restore window from hidden workspace back to active workspace as a centered floating window
+        if let Some(handle) = hypr_handle {
+            capture::hypr_restore_self(handle);
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+
         match cap {
             Ok(full) => {
                 if mode == CaptureMode::Fullscreen {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    if !self.demo_mode {
+                        capture::hypr_ensure_floating_centered(None);
+                    }
                     self.finalize_capture(ctx, full.image);
                 } else {
                     let ci = Self::rgba_to_color_image(&full.image);
@@ -294,14 +334,16 @@ impl SnipApp {
                         lasso: Vec::new(),
                         hovered_window: None,
                     });
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
             }
             Err(err) => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                if !self.demo_mode {
+                    capture::hypr_ensure_floating_centered(None);
+                }
                 self.toast(format!("Capture failed: {err}"), true);
             }
         }
@@ -310,6 +352,9 @@ impl SnipApp {
     fn finalize_capture(&mut self, ctx: &egui::Context, img: RgbaImage) {
         self.overlay = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        if !self.demo_mode {
+            capture::hypr_ensure_floating_centered(None);
+        }
         self.load_document(ctx, img, None);
 
         if self.config.auto_copy {
@@ -329,6 +374,9 @@ impl SnipApp {
     fn cancel_overlay(&mut self, ctx: &egui::Context) {
         self.overlay = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        if !self.demo_mode {
+            capture::hypr_ensure_floating_centered(None);
+        }
         self.toast("Capture cancelled", false);
     }
 
@@ -1515,6 +1563,9 @@ impl SnipApp {
                     changed |= ui
                         .checkbox(&mut self.config.show_outline, "Add subtle blue outline border on export")
                         .changed();
+                    changed |= ui
+                        .checkbox(&mut self.config.include_cursor, "Include mouse cursor in screenshots")
+                        .changed();
                     ui.horizontal(|ui| {
                         ui.label("Default format:");
                         changed |= ui
@@ -1613,21 +1664,26 @@ impl eframe::App for SnipApp {
 
         self.handle_shortcuts(ctx);
 
-        // Handle delayed / window-hide capture pipeline cleanly so app never captures itself
+        // Handle delayed / window-hide capture pipeline cleanly so app NEVER appears in its own screenshot
         if let Some(pending) = self.pending_capture.as_mut() {
             let now = Instant::now();
             if now >= pending.ready_at {
                 if pending.hidden_at.is_none() {
                     if !self.demo_mode {
+                        pending.hypr_handle = capture::hypr_hide_self();
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                     }
                     pending.hidden_at = Some(now);
-                    ctx.request_repaint_after(Duration::from_millis(220));
+                    ctx.request_repaint_after(Duration::from_millis(if self.demo_mode { 10 } else { 360 }));
                     return;
-                } else if now - pending.hidden_at.unwrap() >= Duration::from_millis(if self.demo_mode { 10 } else { 190 }) {
+                } else if now - pending.hidden_at.unwrap()
+                    >= Duration::from_millis(if self.demo_mode { 10 } else { 350 })
+                {
                     let mode = pending.mode;
+                    let handle = pending.hypr_handle.take();
                     self.pending_capture = None;
-                    self.execute_capture(ctx, mode);
+                    self.execute_capture(ctx, mode, handle);
                 } else {
                     ctx.request_repaint_after(Duration::from_millis(30));
                     return;
@@ -1854,17 +1910,48 @@ fn annotation_hit(ann: &Annotation, p: Pos2, threshold: f32) -> bool {
 
 fn main() -> eframe::Result<()> {
     let args = Args::parse();
+    let cfg = AppConfig::load();
+
+    // If launched directly with a capture CLI flag (--rect/--freeform/--window/--full),
+    // capture EVERYTHING on screen BEFORE creating any window — zero flash, zero self-capture!
+    let cli_mode = if args.rect {
+        Some(CaptureMode::Rectangle)
+    } else if args.freeform {
+        Some(CaptureMode::Freeform)
+    } else if args.window {
+        Some(CaptureMode::Window)
+    } else if args.full {
+        Some(CaptureMode::Fullscreen)
+    } else {
+        None
+    };
+
+    let pre_captured = if let (Some(mode), false) = (cli_mode, args.demo) {
+        capture::capture_screen_for_overlay(cfg.include_cursor)
+            .ok()
+            .map(|full| (mode, full))
+    } else {
+        None
+    };
+
+    let start_fullscreen = pre_captured
+        .as_ref()
+        .map(|(m, _)| *m != CaptureMode::Fullscreen)
+        .unwrap_or(false);
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
+            .with_app_id("screen-circumciser")
             .with_inner_size([1080.0, 720.0])
-            .with_min_inner_size([760.0, 520.0]),
+            .with_min_inner_size([760.0, 520.0])
+            .with_fullscreen(start_fullscreen),
         ..Default::default()
     };
 
     eframe::run_native(
         APP_NAME,
         options,
-        Box::new(move |cc| Ok(Box::new(SnipApp::new(cc, &args)))),
+        Box::new(move |cc| Ok(Box::new(SnipApp::new(cc, &args, pre_captured)))),
     )
 }
