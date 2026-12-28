@@ -10,7 +10,7 @@ A collection of native **Rust** utilities and desktop applications built specifi
 | [`screen-circumciser`](./screen-circumciser) | **Screen Circumciser** — Native Windows 11 Snipping Tool clone for Arch Linux / Hyprland with Rectangle, Freeform, Window & Fullscreen capture (auto-hiding & full-desktop), delay timer, pen/highlighter/shapes/text/redact/crop/rotate markup, eyedropper, and clipboard/PNG/JPG export. | Rust, `egui`/`eframe`, `grim`, `hyprctl` |
 | [`g15-osd`](./g15-osd) | **Cyberpunk × macOS Volume & Brightness OSD** — Native Wayland `wlr-layer-shell` frosted cyber-glass overlay with scanlines, neon gradient rim, angular speaker/sun/media icons, spring-damped 16-segment LED bar, click-through overlay, zero idle RAM. | Rust, `smithay-client-toolkit`, Wayland |
 | [`g15-rgb`](./g15-rgb) | **G15 // AURA DECK** — Pure-Rust Cyberpunk 4-zone RGB keyboard controller for Dell G15 (`AW-ELC 187c:0551 / 187c:0550`) with glowing interactive keyboard preview, 7 hardware modes, presets, zone probe, udev rule, and `cycle`/CLI support. | Rust, `egui`/`eframe`, `hidraw` |
-| [`arch-drop`](./arch-drop) | **arch-drop** — Native Apple AirDrop (AWDL) Cyberpunk desktop frontend powered by `owly` (no links, no QR codes, no 3rd-party iPhone apps; works on Intel `iwlwifi` in Exclusive Mode with automatic Wi-Fi restore). | Rust, `egui`/`eframe`, `owly`/AWDL |
+| [`arch-drop`](./arch-drop) | **arch-drop** — **Confirmed working** native Apple AirDrop (AWDL) Cyberpunk desktop frontend powered by `owly` (no links, no QR codes, no 3rd-party iPhone apps; tested on Dell G15 5530 `iwlwifi` with iPhone). | Rust, `egui`/`eframe`, `owly`/AWDL |
 
 ## Repository Structure
 

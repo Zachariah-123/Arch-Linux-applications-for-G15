@@ -231,13 +231,11 @@ impl OwlySession {
             let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
             let tx_poll = tx.clone();
             thread::spawn(move || {
-                let mut sent_ready = false;
                 for _ in 0..80 {
                     if ready_rx.try_recv().is_ok() {
                         return;
                     }
-                    if Path::new("/sys/class/net/awdl0").exists() && !sent_ready {
-                        sent_ready = true;
+                    if Path::new("/sys/class/net/awdl0").exists() {
                         let _ = tx_poll.send(OwlyEvent::RadioReady);
                         return;
                     }
