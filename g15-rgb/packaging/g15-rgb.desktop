@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=G15 Aura Studio
+GenericName=Keyboard RGB Controller
+Comment=4-zone RGB keyboard lighting controller for Dell G15 laptops (AW-ELC)
+Exec=/usr/local/bin/g15-rgb
+Icon=input-keyboard
+Terminal=false
+Categories=System;HardwareSettings;Utility;
+Keywords=dell;g15;rgb;keyboard;alienware;aura;lighting;
