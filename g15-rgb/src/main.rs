@@ -12,35 +12,39 @@ use protocol::{
 };
 use std::time::{Duration, Instant};
 
-const APP_NAME: &str = "G15 Aura Studio";
+const APP_NAME: &str = "G15 // AURA DECK";
 
-const BG_BASE: Color32 = Color32::from_rgb(10, 13, 20);
-const BG_PANEL: Color32 = Color32::from_rgb(16, 21, 31);
-const BG_ELEVATED: Color32 = Color32::from_rgb(22, 29, 43);
-const BORDER_SUBTLE: Color32 = Color32::from_rgb(32, 42, 60);
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(236, 242, 250);
-const TEXT_SECONDARY: Color32 = Color32::from_rgb(154, 168, 192);
-const TEXT_MUTED: Color32 = Color32::from_rgb(102, 117, 143);
-const ACCENT: Color32 = Color32::from_rgb(34, 211, 238);
-const ACCENT_OK: Color32 = Color32::from_rgb(52, 211, 153);
-const ACCENT_WARN: Color32 = Color32::from_rgb(251, 191, 36);
-const ACCENT_ERR: Color32 = Color32::from_rgb(244, 63, 94);
+// Cyberpunk 2077 Night City palette (matches g15-osd!)
+const BG_BASE: Color32 = Color32::from_rgb(7, 8, 15);        // #07080F
+const BG_PANEL: Color32 = Color32::from_rgb(13, 16, 29);     // #0D101D
+const BG_ELEVATED: Color32 = Color32::from_rgb(19, 24, 42);  // #13182A
+const BORDER_SUBTLE: Color32 = Color32::from_rgb(35, 48, 78);
+
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(236, 244, 255);
+const TEXT_SECONDARY: Color32 = Color32::from_rgb(152, 169, 200);
+const TEXT_MUTED: Color32 = Color32::from_rgb(96, 112, 146);
+
+const CYAN: Color32 = Color32::from_rgb(0, 240, 255);        // #00F0FF
+const MAGENTA: Color32 = Color32::from_rgb(255, 0, 170);     // #FF00AA
+const YELLOW: Color32 = Color32::from_rgb(252, 238, 10);     // #FCEE0A
+const CYBER_RED: Color32 = Color32::from_rgb(255, 42, 109);  // #FF2A6D
+const MINT: Color32 = Color32::from_rgb(0, 255, 163);        // #00FFA3
 
 const QUICK_SWATCHES: [Rgb; 10] = [
-    Rgb::new(0, 229, 255),   // Cyan
-    Rgb::new(10, 132, 255),  // Blue
-    Rgb::new(140, 82, 255),  // Violet
-    Rgb::new(255, 0, 170),   // Magenta
-    Rgb::new(255, 24, 38),   // Red
-    Rgb::new(255, 115, 0),   // Orange
-    Rgb::new(255, 214, 10),  // Gold
-    Rgb::new(52, 211, 153),  // Emerald
-    Rgb::new(220, 232, 255), // White
-    Rgb::new(0, 0, 0),       // Off
+    Rgb::new(0, 240, 255),   // Cyber Cyan
+    Rgb::new(255, 0, 170),   // Samurai Magenta
+    Rgb::new(252, 238, 10),  // Arasaka Yellow
+    Rgb::new(255, 42, 109),  // Netrunner Red
+    Rgb::new(157, 78, 221),  // Synth Purple
+    Rgb::new(0, 136, 255),   // Holo Blue
+    Rgb::new(0, 255, 163),   // Matrix Mint
+    Rgb::new(255, 107, 13),  // Cyber Amber
+    Rgb::new(225, 238, 255), // Cold White
+    Rgb::new(0, 0, 0),       // Blackout
 ];
 
 #[derive(Parser, Debug)]
-#[command(name = "g15-rgb", about = "Dell G15 4-zone RGB keyboard controller (AW-ELC)")]
+#[command(name = "g15-rgb", about = "G15 Aura Deck — Cyberpunk 4-zone RGB controller (AW-ELC)")]
 struct Args {
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -112,11 +116,11 @@ impl AuraApp {
     fn apply_now(&mut self) {
         self.config.save();
         let Some(dev) = self.device.clone() else {
-            self.toast("No AW-ELC device found (preview only)", true);
+            self.toast("NO AW-ELC LINK // PREVIEW ONLY", true);
             return;
         };
         if !dev.writable {
-            self.toast("Device not writable — install udev rule (see banner)", true);
+            self.toast("PERMISSION DENIED // INSTALL UDEV RULE", true);
             return;
         }
         match AwElcController::open(dev, self.config.use_ioctl) {
@@ -128,8 +132,8 @@ impl AuraApp {
                 self.config.speed,
                 self.config.scheme,
             ) {
-                Ok(()) => self.toast("Applied to keyboard RGB", false),
-                Err(err) => self.toast(format!("Apply failed: {err}"), true),
+                Ok(()) => self.toast("SYNC OK // HARDWARE UPDATED", false),
+                Err(err) => self.toast(format!("TX FAIL // {err}"), true),
             },
             Err(err) => self.toast(format!("{err}"), true),
         }
@@ -144,22 +148,22 @@ impl AuraApp {
         if let Ok(mut ctrl) = AwElcController::open(dev, self.config.use_ioctl) {
             let ids = self.config.scheme.ids();
             if let Err(err) = ctrl.set_brightness(self.config.brightness, &ids) {
-                self.toast(format!("Brightness failed: {err}"), true);
+                self.toast(format!("GAIN FAIL // {err}"), true);
             }
         }
     }
 
     fn flash_zone(&mut self, zone_idx: usize) {
         let Some(dev) = self.device.clone() else {
-            self.toast("No AW-ELC device found", true);
+            self.toast("NO AW-ELC DEVICE DETECTED", true);
             return;
         };
         let ids = self.config.scheme.ids();
         let id = ids[zone_idx.min(3)];
         match AwElcController::open(dev, self.config.use_ioctl) {
-            Ok(mut ctrl) => match ctrl.probe_zone(id, Rgb::new(0, 229, 255)) {
-                Ok(()) => self.toast(format!("Flashed Zone {} (id 0x{id:02X})", zone_idx + 1), false),
-                Err(err) => self.toast(format!("Flash failed: {err}"), true),
+            Ok(mut ctrl) => match ctrl.probe_zone(id, Rgb::new(0, 240, 255)) {
+                Ok(()) => self.toast(format!("PROBE OK // Z{} (0x{id:02X})", zone_idx + 1), false),
+                Err(err) => self.toast(format!("PROBE FAIL // {err}"), true),
             },
             Err(err) => self.toast(format!("{err}"), true),
         }
@@ -176,56 +180,85 @@ impl eframe::App for AuraApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG_BASE).inner_margin(Margin::same(16)))
             .show(ctx, |ui| {
-                // Header bar
-                card_frame().show(ui, |ui| {
+                // Header Deck
+                cyber_card(CYAN, MAGENTA).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new(APP_NAME)
-                                    .size(19.0)
-                                    .strong()
-                                    .color(TEXT_PRIMARY),
-                            );
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("G15")
+                                        .monospace()
+                                        .size(21.0)
+                                        .strong()
+                                        .color(YELLOW),
+                                );
+                                ui.label(
+                                    RichText::new("//")
+                                        .monospace()
+                                        .size(21.0)
+                                        .strong()
+                                        .color(MAGENTA),
+                                );
+                                ui.label(
+                                    RichText::new("AURA DECK")
+                                        .monospace()
+                                        .size(21.0)
+                                        .strong()
+                                        .color(CYAN),
+                                );
+                            });
                             let sub = match &self.device {
                                 Some(d) => format!(
-                                    "{} · {:04x}:{:04x} · {}",
+                                    "LINK: {} [{:04x}:{:04x}] @ {}",
                                     d.name,
                                     d.vid,
                                     d.pid,
                                     d.path.display()
                                 ),
-                                None => "AW-ELC device not detected (preview mode)".into(),
+                                None => "LINK: OFFLINE // SIMULATION MODE".into(),
                             };
-                            ui.label(RichText::new(sub).monospace().size(11.0).color(TEXT_MUTED));
+                            ui.label(RichText::new(sub).monospace().size(10.5).color(TEXT_MUTED));
                         });
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let apply_btn = egui::Button::new(
-                                RichText::new("Apply to Keyboard")
+                                RichText::new("EXECUTE // APPLY")
+                                    .monospace()
                                     .strong()
-                                    .size(12.5)
+                                    .size(12.0)
                                     .color(BG_BASE),
                             )
-                            .fill(ACCENT)
-                            .corner_radius(CornerRadius::same(8));
+                            .fill(CYAN)
+                            .stroke(Stroke::new(1.0_f32, Color32::WHITE))
+                            .corner_radius(CornerRadius::same(4))
+                            .min_size(egui::vec2(142.0, 30.0));
                             if ui.add(apply_btn).clicked() {
                                 self.apply_now();
                             }
 
-                            if ui.button("Diagnostics").clicked() {
+                            let diag_btn = egui::Button::new(
+                                RichText::new("DIAG // PROBE")
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(YELLOW),
+                            )
+                            .fill(alpha(YELLOW, 22))
+                            .stroke(Stroke::new(1.0_f32, alpha(YELLOW, 150)))
+                            .corner_radius(CornerRadius::same(4));
+                            if ui.add(diag_btn).clicked() {
                                 self.show_diag = !self.show_diag;
                             }
 
                             let (pill, col) = match &self.device {
-                                Some(d) if d.writable => ("READY", ACCENT_OK),
-                                Some(_) => ("NEED UDEV", ACCENT_WARN),
-                                None => ("PREVIEW", ACCENT_WARN),
+                                Some(d) if d.writable => ("[ONLINE]", MINT),
+                                Some(_) => ("[LOCKED]", YELLOW),
+                                None => ("[SIM]", MAGENTA),
                             };
                             egui::Frame::new()
-                                .fill(alpha(col, 28))
-                                .stroke(Stroke::new(1.0_f32, alpha(col, 130)))
-                                .corner_radius(CornerRadius::same(12))
-                                .inner_margin(Margin::symmetric(10, 4))
+                                .fill(alpha(col, 24))
+                                .stroke(Stroke::new(1.0_f32, alpha(col, 160)))
+                                .corner_radius(CornerRadius::same(4))
+                                .inner_margin(Margin::symmetric(8, 4))
                                 .show(ui, |ui| {
                                     ui.label(RichText::new(pill).monospace().size(10.5).strong().color(col));
                                 });
@@ -233,21 +266,22 @@ impl eframe::App for AuraApp {
                     });
                 });
 
-                // Permission onboarding banner
+                // Udev onboarding notice if device locked
                 if let Some(d) = &self.device {
                     if !d.writable {
                         ui.add_space(6.0);
                         egui::Frame::new()
-                            .fill(alpha(ACCENT_WARN, 22))
-                            .stroke(Stroke::new(1.0_f32, alpha(ACCENT_WARN, 120)))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::symmetric(12, 8))
+                            .fill(alpha(YELLOW, 18))
+                            .stroke(Stroke::new(1.0_f32, alpha(YELLOW, 140)))
+                            .corner_radius(CornerRadius::same(4))
+                            .inner_margin(Margin::symmetric(12, 7))
                             .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
-                                        RichText::new("Grant non-root access once:")
+                                        RichText::new("UNLOCK HIDRAW //")
+                                            .monospace()
                                             .strong()
-                                            .color(ACCENT_WARN),
+                                            .color(YELLOW),
                                     );
                                     ui.code("cd ~/Arch-Linux-applications-for-G15/g15-rgb && ./packaging/install.sh");
                                 });
@@ -257,7 +291,7 @@ impl eframe::App for AuraApp {
 
                 ui.add_space(8.0);
 
-                // Interactive glowing 4-zone Dell G15 keyboard preview
+                // Interactive glowing 4-zone Dell G15 keyboard deck
                 let live_colors = keyboard_view::preview_zone_colors(
                     self.config.mode,
                     self.config.zones,
@@ -278,25 +312,30 @@ impl eframe::App for AuraApp {
 
                 ui.add_space(8.0);
 
-                // Controls grid: Mode/Color on left, Brightness/Presets on right
+                // Dual control panels
                 ui.columns(2, |cols| {
-                    card_frame().show(&mut cols[0], |ui| {
-                        ui.label(RichText::new("EFFECT MODE").size(11.0).strong().color(TEXT_MUTED));
+                    cyber_card(CYAN, BORDER_SUBTLE).show(&mut cols[0], |ui| {
+                        section_header(ui, "MODE // SELECT", CYAN);
                         ui.horizontal_wrapped(|ui| {
                             for m in EffectMode::all() {
                                 let active = self.config.mode == m;
+                                let accent = match m {
+                                    EffectMode::Off => CYBER_RED,
+                                    EffectMode::Rainbow | EffectMode::Spectrum => MAGENTA,
+                                    _ => CYAN,
+                                };
                                 let btn = egui::Button::new(
-                                    RichText::new(m.label()).size(12.0).color(if active {
-                                        ACCENT
-                                    } else {
-                                        TEXT_PRIMARY
-                                    }),
+                                    RichText::new(m.label().to_uppercase())
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(if active { accent } else { TEXT_PRIMARY }),
                                 )
-                                .fill(if active { alpha(ACCENT, 34) } else { BG_ELEVATED })
+                                .fill(if active { alpha(accent, 34) } else { BG_ELEVATED })
                                 .stroke(Stroke::new(
                                     1.0_f32,
-                                    if active { ACCENT } else { BORDER_SUBTLE },
-                                ));
+                                    if active { accent } else { BORDER_SUBTLE },
+                                ))
+                                .corner_radius(CornerRadius::same(4));
                                 if ui.add(btn).clicked() {
                                     self.config.mode = m;
                                     self.config.active_preset = None;
@@ -305,11 +344,14 @@ impl eframe::App for AuraApp {
                             }
                         });
 
-                        ui.add_space(8.0);
+                        ui.add_space(10.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("ZONE COLOR").size(11.0).strong().color(TEXT_MUTED));
+                            section_header(ui, "ZONE // MATRIX", MAGENTA);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.checkbox(&mut self.config.link_zones, "Link all 4 zones").changed() {
+                                if ui
+                                    .checkbox(&mut self.config.link_zones, "LINK ALL 4")
+                                    .changed()
+                                {
                                     if self.config.link_zones {
                                         let c = self.config.zones[self.selected_zone];
                                         self.config.zones = [c; 4];
@@ -319,7 +361,6 @@ impl eframe::App for AuraApp {
                             });
                         });
 
-                        // Quick zone tabs
                         ui.horizontal(|ui| {
                             for i in 0..4 {
                                 let sel = self.config.link_zones || self.selected_zone == i;
@@ -327,21 +368,22 @@ impl eframe::App for AuraApp {
                                 let btn = egui::Button::new(
                                     RichText::new(format!("Z{}", i + 1))
                                         .monospace()
+                                        .strong()
                                         .size(11.5)
                                         .color(if sel { col } else { TEXT_SECONDARY }),
                                 )
                                 .fill(if sel { alpha(col, 32) } else { BG_ELEVATED })
                                 .stroke(Stroke::new(
-                                    1.0_f32,
+                                    1.2_f32,
                                     if sel { col } else { BORDER_SUBTLE },
-                                ));
+                                ))
+                                .corner_radius(CornerRadius::same(4));
                                 if ui.add(btn).clicked() {
                                     self.selected_zone = i;
                                 }
                             }
                         });
 
-                        // Color picker + quick swatches
                         let cur = self.config.zones[self.selected_zone];
                         let mut egui_col = cur.to_color32();
                         let mut col_changed = false;
@@ -349,19 +391,32 @@ impl eframe::App for AuraApp {
                             if ui.color_edit_button_srgba(&mut egui_col).changed() {
                                 col_changed = true;
                             }
-                            ui.label(RichText::new(cur.to_hex()).monospace().color(TEXT_SECONDARY));
+                            ui.label(
+                                RichText::new(format!("HEX // {}", cur.to_hex()))
+                                    .monospace()
+                                    .color(CYAN),
+                            );
                         });
 
                         ui.horizontal_wrapped(|ui| {
                             for sw in QUICK_SWATCHES {
-                                let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::click());
+                                let (r, resp) =
+                                    ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::click());
                                 let p = ui.painter();
                                 let active = cur == sw;
-                                p.circle_filled(r.center(), if active { 9.5 } else { 8.0 }, sw.to_color32());
-                                p.circle_stroke(
-                                    r.center(),
-                                    if active { 10.5 } else { 8.5 },
-                                    Stroke::new(1.4_f32, if active { Color32::WHITE } else { BORDER_SUBTLE }),
+                                p.rect_filled(
+                                    r.shrink(if active { 1.0 } else { 2.5 }),
+                                    CornerRadius::same(3),
+                                    sw.to_color32(),
+                                );
+                                p.rect_stroke(
+                                    r.shrink(1.0),
+                                    CornerRadius::same(3),
+                                    Stroke::new(
+                                        1.4_f32,
+                                        if active { Color32::WHITE } else { BORDER_SUBTLE },
+                                    ),
+                                    egui::StrokeKind::Inside,
                                 );
                                 if resp.clicked() {
                                     egui_col = sw.to_color32();
@@ -386,7 +441,12 @@ impl eframe::App for AuraApp {
 
                         if self.config.mode == EffectMode::Morph {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("Secondary color:").size(12.0).color(TEXT_SECONDARY));
+                                ui.label(
+                                    RichText::new("MORPH TARGET:")
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(TEXT_SECONDARY),
+                                );
                                 let mut s2 = self.config.secondary.to_color32();
                                 if ui.color_edit_button_srgba(&mut s2).changed() {
                                     self.config.secondary = Rgb::new(s2.r(), s2.g(), s2.b());
@@ -396,12 +456,15 @@ impl eframe::App for AuraApp {
                         }
                     });
 
-                    card_frame().show(&mut cols[1], |ui| {
-                        ui.label(RichText::new("BRIGHTNESS & SPEED").size(11.0).strong().color(TEXT_MUTED));
+                    cyber_card(MAGENTA, BORDER_SUBTLE).show(&mut cols[1], |ui| {
+                        section_header(ui, "OUTPUT // GAIN", YELLOW);
                         ui.horizontal(|ui| {
-                            ui.label("Brightness");
+                            ui.label(RichText::new("LUM").monospace().size(11.5).color(YELLOW));
                             if ui
-                                .add(egui::Slider::new(&mut self.config.brightness, 0..=100).suffix("%"))
+                                .add(
+                                    egui::Slider::new(&mut self.config.brightness, 0..=100)
+                                        .suffix("%"),
+                                )
                                 .drag_stopped()
                             {
                                 self.apply_brightness_only();
@@ -409,7 +472,11 @@ impl eframe::App for AuraApp {
                         });
                         ui.horizontal(|ui| {
                             for pct in [0u8, 25, 50, 75, 100] {
-                                if ui.button(RichText::new(format!("{pct}%")).monospace().size(11.0)).clicked() {
+                                let btn = egui::Button::new(
+                                    RichText::new(format!("{pct}%")).monospace().size(11.0),
+                                )
+                                .corner_radius(CornerRadius::same(4));
+                                if ui.add(btn).clicked() {
                                     self.config.brightness = pct;
                                     self.apply_brightness_only();
                                 }
@@ -418,7 +485,7 @@ impl eframe::App for AuraApp {
 
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            ui.label("Effect speed");
+                            ui.label(RichText::new("SPD").monospace().size(11.5).color(CYAN));
                             if ui
                                 .add(egui::Slider::new(&mut self.config.speed, 1..=100).suffix("%"))
                                 .changed()
@@ -427,26 +494,27 @@ impl eframe::App for AuraApp {
                             }
                         });
 
-                        ui.add_space(8.0);
-                        ui.label(RichText::new("PRESETS").size(11.0).strong().color(TEXT_MUTED));
+                        ui.add_space(10.0);
+                        section_header(ui, "PRESET // BANK", MINT);
                         let mut apply_preset: Option<RgbPreset> = None;
                         let mut delete_preset: Option<String> = None;
                         ui.horizontal_wrapped(|ui| {
                             for p in &self.config.presets {
-                                let active = self.config.active_preset.as_deref() == Some(p.name.as_str());
+                                let active =
+                                    self.config.active_preset.as_deref() == Some(p.name.as_str());
                                 let swatch = p.zones[0].to_color32();
                                 let btn = egui::Button::new(
-                                    RichText::new(&p.name).size(12.0).color(if active {
-                                        swatch
-                                    } else {
-                                        TEXT_PRIMARY
-                                    }),
+                                    RichText::new(p.name.to_uppercase())
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(if active { swatch } else { TEXT_PRIMARY }),
                                 )
-                                .fill(if active { alpha(swatch, 30) } else { BG_ELEVATED })
+                                .fill(if active { alpha(swatch, 32) } else { BG_ELEVATED })
                                 .stroke(Stroke::new(
                                     1.0_f32,
                                     if active { swatch } else { BORDER_SUBTLE },
-                                ));
+                                ))
+                                .corner_radius(CornerRadius::same(4));
                                 if ui.add(btn).clicked() {
                                     apply_preset = Some(p.clone());
                                 }
@@ -477,14 +545,15 @@ impl eframe::App for AuraApp {
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.new_preset_name)
-                                    .hint_text("Save current as preset...")
-                                    .desired_width(180.0),
+                                    .hint_text("NEW PRESET NAME...")
+                                    .desired_width(185.0),
                             );
+                            let save_btn = egui::Button::new(
+                                RichText::new("SAVE").monospace().size(11.0).color(MINT),
+                            )
+                            .corner_radius(CornerRadius::same(4));
                             if ui
-                                .add_enabled(
-                                    !self.new_preset_name.trim().is_empty(),
-                                    egui::Button::new("Save"),
-                                )
+                                .add_enabled(!self.new_preset_name.trim().is_empty(), save_btn)
                                 .clicked()
                             {
                                 let name = self.new_preset_name.trim().to_string();
@@ -502,31 +571,53 @@ impl eframe::App for AuraApp {
                                 self.config.active_preset = Some(name);
                                 self.new_preset_name.clear();
                                 self.config.save();
-                                self.toast("Saved preset", false);
+                                self.toast("PRESET SAVED // BANK UPDATED", false);
                             }
                         });
                     });
                 });
 
-                // Toast status line
-                if let Some(toast) = &self.toast {
-                    if Instant::now() < toast.until {
-                        ui.add_space(4.0);
-                        let col = if toast.is_error { ACCENT_ERR } else { ACCENT_OK };
-                        ui.label(RichText::new(&toast.text).size(12.0).color(col));
+                // Status bar / toast
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "MODE: {}  |  GAIN: {}%  |  SPD: {}%  |  SCHEME: {}",
+                            self.config.mode.label().to_uppercase(),
+                            self.config.brightness,
+                            self.config.speed,
+                            self.config.scheme.label()
+                        ))
+                        .monospace()
+                        .size(10.5)
+                        .color(TEXT_MUTED),
+                    );
+                    if let Some(toast) = &self.toast {
+                        if Instant::now() < toast.until {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let col = if toast.is_error { CYBER_RED } else { MINT };
+                                ui.label(
+                                    RichText::new(&toast.text)
+                                        .monospace()
+                                        .strong()
+                                        .size(11.0)
+                                        .color(col),
+                                );
+                            });
+                        }
                     }
-                }
+                });
 
                 // Diagnostics & Zone Probe Drawer
                 if self.show_diag {
                     let mut open = self.show_diag;
-                    egui::Window::new("AW-ELC Diagnostics & Zone Probe")
+                    egui::Window::new("AW-ELC // DIAGNOSTICS & PROBE")
                         .open(&mut open)
                         .collapsible(false)
                         .resizable(false)
                         .show(ctx, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label("Zone addressing:");
+                                ui.label(RichText::new("ZONE ADDRESSING:").monospace().size(11.5));
                                 egui::ComboBox::from_id_salt("zone_scheme")
                                     .selected_text(self.config.scheme.label())
                                     .show_ui(ui, |ui| {
@@ -546,26 +637,24 @@ impl eframe::App for AuraApp {
                             );
                             if let Some((cur, max)) = self.dell_kbd {
                                 ui.label(
-                                    RichText::new(format!("dell::kbd_backlight ACPI level: {cur}/{max}"))
+                                    RichText::new(format!("dell::kbd_backlight ACPI: {cur}/{max}"))
                                         .monospace()
-                                        .size(11.5)
-                                        .color(TEXT_SECONDARY),
+                                        .size(11.0)
+                                        .color(CYAN),
                                 );
                             }
                             ui.separator();
-                            ui.label("Test which physical zone lights up:");
+                            ui.label(RichText::new("FLASH PHYSICAL ZONE:").monospace().size(11.0).color(YELLOW));
                             ui.horizontal(|ui| {
                                 for z in 0..4 {
-                                    if ui.button(format!("Flash Zone {}", z + 1)).clicked() {
+                                    if ui
+                                        .button(RichText::new(format!("Z{}", z + 1)).monospace())
+                                        .clicked()
+                                    {
                                         self.flash_zone(z);
                                     }
                                 }
                             });
-                            ui.label(
-                                RichText::new("If zones don't respond, switch Zone addressing above and click Apply.")
-                                    .size(11.0)
-                                    .color(TEXT_MUTED),
-                            );
                         });
                     self.show_diag = open;
                 }
@@ -573,11 +662,21 @@ impl eframe::App for AuraApp {
     }
 }
 
-fn card_frame() -> egui::Frame {
+fn section_header(ui: &mut egui::Ui, label: &str, color: Color32) {
+    ui.label(
+        RichText::new(label)
+            .monospace()
+            .size(11.0)
+            .strong()
+            .color(color),
+    );
+}
+
+fn cyber_card(border_a: Color32, _border_b: Color32) -> egui::Frame {
     egui::Frame::new()
         .fill(BG_PANEL)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(14))
+        .stroke(Stroke::new(1.0_f32, alpha(border_a, 105)))
+        .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(14))
 }
 
@@ -591,13 +690,19 @@ fn apply_theme(ctx: &egui::Context) {
     v.window_fill = BG_BASE;
     v.panel_fill = BG_BASE;
     v.faint_bg_color = BG_PANEL;
-    v.extreme_bg_color = Color32::from_rgb(7, 9, 14);
+    v.extreme_bg_color = Color32::from_rgb(5, 6, 12);
+    v.window_stroke = Stroke::new(1.0_f32, alpha(CYAN, 130));
+    v.window_corner_radius = CornerRadius::same(6);
     v.widgets.inactive.bg_fill = BG_ELEVATED;
     v.widgets.inactive.weak_bg_fill = BG_ELEVATED;
     v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    v.widgets.inactive.corner_radius = CornerRadius::same(8);
-    v.widgets.hovered.bg_fill = Color32::from_rgb(30, 40, 58);
-    v.widgets.hovered.corner_radius = CornerRadius::same(8);
+    v.widgets.inactive.corner_radius = CornerRadius::same(4);
+    v.widgets.hovered.bg_fill = Color32::from_rgb(26, 36, 62);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, CYAN);
+    v.widgets.hovered.corner_radius = CornerRadius::same(4);
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, MAGENTA);
+    v.selection.bg_fill = alpha(CYAN, 55);
+    v.selection.stroke = Stroke::new(1.0_f32, CYAN);
     v.slider_trailing_fill = true;
     v.override_text_color = Some(TEXT_PRIMARY);
     style.visuals = v;
@@ -729,7 +834,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
             .with_app_id("g15-rgb")
-            .with_inner_size([980.0, 640.0])
+            .with_inner_size([980.0, 660.0])
             .with_min_inner_size([760.0, 520.0]),
         ..Default::default()
     };
