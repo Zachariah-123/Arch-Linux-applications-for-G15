@@ -416,7 +416,7 @@ fn handle_http(stream: TcpStream, state: Arc<Mutex<ServerState>>) -> std::io::Re
                     g.decision_tx = Some(tx);
                     notify(
                         g.config.notify_desktop,
-                        "Incoming G15 Drop",
+                        "Incoming arch-drop",
                         &format!("{sender_alias} wants to send {}", human_size(total_bytes)),
                     );
                     (sid, false, Some(rx))
@@ -508,7 +508,7 @@ fn handle_http(stream: TcpStream, state: Arc<Mutex<ServerState>>) -> std::io::Re
             }
             notify(
                 notify_on,
-                "G15 Drop Received",
+                "arch-drop Received",
                 &format!("{filename} ({}) from {sender_alias}", human_size(written)),
             );
             write_response(reader.get_mut(), 200, "application/json", br#"{"ok":true}"#)
@@ -557,7 +557,7 @@ fn handle_http(stream: TcpStream, state: Arc<Mutex<ServerState>>) -> std::io::Re
             }
             notify(
                 notify_on,
-                "G15 Drop Received",
+                "arch-drop Received",
                 &format!("{display_name} ({}) via Web Drop", human_size(written)),
             );
             write_response(reader.get_mut(), 200, "application/json", br#"{"ok":true}"#)

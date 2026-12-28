@@ -1,16 +1,16 @@
-# `g15-drop` — G15 // DROP (Apple-Ecosystem AirDrop Bridge)
+# `arch-drop` — Apple-Ecosystem AirDrop Bridge
 
 A pure-**Rust** local Wi-Fi AirDrop bridge designed to work **seamlessly with your Dell G15 5530's existing Intel AX201 Wi-Fi (`8086:7a70`)** — zero extra USB dongles, zero cloud, zero accounts!
 
 ## Two seamless ways to AirDrop from iPhone / iPad / Mac
 
 ### 1. Zero-Install Safari AirDrop (Scan QR Code)
-1. Open `g15-drop` on your Dell G15.
+1. Open `arch-drop` on your laptop.
 2. Point your **iPhone Camera** at the QR code right inside the app.
-3. Tap the link → Safari opens the frosted-glass **G15 // DROP** portal to send photos, videos, files, or text straight to `~/Downloads/G15-Drop/` (and download files dragged onto your laptop window!).
+3. Tap the link → Safari opens the frosted-glass **ARCH // DROP** portal to send photos, videos, files, or text straight to `~/Downloads/Arch-Drop/` (and download files dragged onto your laptop window!).
 
 ### 2. Native LocalSend v2 Compatibility (App Store)
-Install the free open-source **LocalSend** app on iPhone, iPad, or Mac. Your laptop automatically broadcasts via UDP multicast (`224.0.0.167:53317`) and appears as **`Dell G15`** — tap to transfer bidirectionally at full Wi-Fi 6 speed with a native **Accept / Decline** prompt!
+Install the free open-source **LocalSend** app on iPhone, iPad, or Mac. Your laptop automatically broadcasts via UDP multicast (`224.0.0.167:53317`) and appears as **`Arch Linux`** — tap to transfer bidirectionally at full Wi-Fi 6 speed with a native **Accept / Decline** prompt!
 
 ### 3. Optional iOS / macOS Share Sheet Shortcut
 Create a 1-step Apple Shortcut:

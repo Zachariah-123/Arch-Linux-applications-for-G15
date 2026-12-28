@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-<title>G15 // DROP</title>
+<title>ARCH // DROP</title>
 <style>
   :root {
     --bg: #07080f;
@@ -67,8 +67,8 @@
 </head>
 <body>
 <div class="card">
-  <div class="brand"><span class="y">G15</span> <span class="m">//</span> <span class="c">DROP</span></div>
-  <div class="sub">AirDrop bridge to <strong>Dell G15 5530</strong> · full Wi-Fi speed</div>
+  <div class="brand"><span class="y">ARCH</span> <span class="m">//</span> <span class="c">DROP</span></div>
+  <div class="sub">AirDrop bridge to <strong>Arch Linux</strong> · full Wi-Fi speed</div>
 
   <label class="drop" id="dropzone">
     <input type="file" id="fileInput" multiple />
@@ -117,7 +117,7 @@ async function uploadFiles(files) {
     });
   }
   bar.style.width = '100%';
-  status.textContent = `✓ Dropped ${files.length} file(s) to Dell G15!`;
+  status.textContent = `✓ Dropped ${files.length} file(s) to Arch Linux!`;
   input.value = '';
 }
 
@@ -131,7 +131,7 @@ document.getElementById('sendNote').onclick = async () => {
   if (!txt) return;
   await fetch('/api/quick-drop?name=note.txt', { method: 'POST', body: txt });
   document.getElementById('note').value = '';
-  status.textContent = '✓ Sent text straight to Dell G15!';
+  status.textContent = '✓ Sent text straight to Arch Linux!';
 };
 
 async function loadShared() {

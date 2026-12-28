@@ -9,16 +9,16 @@ if ! command -v cargo >/dev/null 2>&1 && [ -f "$HOME/.cargo/env" ]; then
     source "$HOME/.cargo/env"
 fi
 
-echo "==> Building g15-drop (release)..."
+echo "==> Building arch-drop (release)..."
 cargo build --release --manifest-path "$PROJECT_DIR/Cargo.toml"
 
 echo "==> Installing binary & desktop entry (sudo required)..."
-sudo install -Dm755 "$PROJECT_DIR/target/release/g15-drop" /usr/local/bin/g15-drop
-sudo install -Dm644 "$SCRIPT_DIR/g15-drop.desktop" /usr/local/share/applications/g15-drop.desktop
+sudo install -Dm755 "$PROJECT_DIR/target/release/arch-drop" /usr/local/bin/arch-drop
+sudo install -Dm644 "$SCRIPT_DIR/arch-drop.desktop" /usr/local/share/applications/arch-drop.desktop
 
 echo ""
-echo "Installed G15 // DROP!"
-echo "  GUI:    g15-drop"
-echo "  Daemon: g15-drop daemon"
-echo "  URL:    g15-drop url"
+echo "Installed arch-drop!"
+echo "  GUI:    arch-drop"
+echo "  Daemon: arch-drop daemon"
+echo "  URL:    arch-drop url"
 echo "  Firewall note: allow TCP+UDP port 53317 on your LAN if ufw/firewalld is enabled."

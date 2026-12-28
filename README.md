@@ -10,7 +10,7 @@ A collection of native **Rust** utilities and desktop applications built specifi
 | [`screen-circumciser`](./screen-circumciser) | **Screen Circumciser** — Native Windows 11 Snipping Tool clone for Arch Linux / Hyprland with Rectangle, Freeform, Window & Fullscreen capture (auto-hiding & full-desktop), delay timer, pen/highlighter/shapes/text/redact/crop/rotate markup, eyedropper, and clipboard/PNG/JPG export. | Rust, `egui`/`eframe`, `grim`, `hyprctl` |
 | [`g15-osd`](./g15-osd) | **Cyberpunk × macOS Volume & Brightness OSD** — Native Wayland `wlr-layer-shell` frosted cyber-glass overlay with scanlines, neon gradient rim, angular speaker/sun/media icons, spring-damped 16-segment LED bar, click-through overlay, zero idle RAM. | Rust, `smithay-client-toolkit`, Wayland |
 | [`g15-rgb`](./g15-rgb) | **G15 // AURA DECK** — Pure-Rust Cyberpunk 4-zone RGB keyboard controller for Dell G15 (`AW-ELC 187c:0551 / 187c:0550`) with glowing interactive keyboard preview, 7 hardware modes, presets, zone probe, udev rule, and `cycle`/CLI support. | Rust, `egui`/`eframe`, `hidraw` |
-| [`g15-drop`](./g15-drop) | **G15 // DROP** — Pure-Rust Apple-ecosystem Wi-Fi AirDrop bridge (works on Intel Wi-Fi with zero extra hardware): LocalSend v2 protocol + animated radar + pure-Rust QR code + zero-install iPhone/Mac Safari web portal + iOS Shortcut endpoint. | Rust, `egui`/`eframe`, HTTP/UDP |
+| [`arch-drop`](./arch-drop) | **arch-drop** — Pure-Rust Apple-ecosystem Wi-Fi AirDrop bridge (works on Intel Wi-Fi with zero extra hardware): LocalSend v2 protocol + animated radar + pure-Rust QR code + zero-install iPhone/Mac Safari web portal + iOS Shortcut endpoint. | Rust, `egui`/`eframe`, HTTP/UDP |
 
 ## Repository Structure
 
@@ -20,7 +20,7 @@ Arch-Linux-applications-for-G15/
 ├── screen-circumciser/   # Screen Circumciser (Windows 11 Snipping Tool clone)
 ├── g15-osd/              # Cyberpunk × macOS Wayland OSD (volume, brightness, media)
 ├── g15-rgb/              # G15 // AURA DECK (4-zone AW-ELC RGB controller)
-├── g15-drop/             # G15 // DROP (Apple-ecosystem Wi-Fi AirDrop bridge)
+├── arch-drop/            # arch-drop (Apple-ecosystem Wi-Fi AirDrop bridge)
 ├── LICENSE
 └── README.md
 ```

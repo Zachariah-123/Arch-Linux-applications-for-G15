@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const APP_NAME: &str = "G15 // DROP";
+const APP_NAME: &str = "arch-drop";
 
 const BG_BASE: Color32 = Color32::from_rgb(7, 8, 15);
 const BG_PANEL: Color32 = Color32::from_rgb(13, 16, 29);
@@ -34,7 +34,7 @@ const MINT: Color32 = Color32::from_rgb(0, 255, 163);
 const CYBER_RED: Color32 = Color32::from_rgb(255, 42, 109);
 
 #[derive(Parser, Debug)]
-#[command(name = "g15-drop", about = "Apple-ecosystem AirDrop bridge for Arch Linux (LocalSend v2 + Safari Web Portal + QR)")]
+#[command(name = "arch-drop", about = "Apple-ecosystem AirDrop bridge for Arch Linux (LocalSend v2 + Safari Web Portal + QR)")]
 struct Args {
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -142,7 +142,7 @@ impl eframe::App for DropApp {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("G15").monospace().size(21.0).strong().color(YELLOW));
+                                ui.label(RichText::new("ARCH").monospace().size(21.0).strong().color(YELLOW));
                                 ui.label(RichText::new("//").monospace().size(21.0).strong().color(MAGENTA));
                                 ui.label(RichText::new("DROP").monospace().size(21.0).strong().color(CYAN));
                             });
@@ -338,7 +338,7 @@ impl eframe::App for DropApp {
                         ui.label(RichText::new("RECENT DROPS").monospace().size(11.0).strong().color(MINT));
                         egui::ScrollArea::vertical().max_height(155.0).show(ui, |ui| {
                             if history.is_empty() {
-                                ui.label(RichText::new("Drops saved to ~/Downloads/G15-Drop/").size(11.0).color(TEXT_MUTED));
+                                ui.label(RichText::new("Drops saved to ~/Downloads/Arch-Drop/").size(11.0).color(TEXT_MUTED));
                             }
                             for item in history.iter().take(12) {
                                 ui.horizontal(|ui| {
@@ -562,7 +562,7 @@ fn main() -> eframe::Result<()> {
                     eprintln!("error: {err}");
                     std::process::exit(1);
                 }
-                println!("G15 // DROP daemon listening on http://{}:{port}/", detect_lan_ip());
+                println!("arch-drop daemon listening on http://{}:{port}/", detect_lan_ip());
                 loop {
                     thread::sleep(Duration::from_secs(3600));
                 }
@@ -574,7 +574,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
-            .with_app_id("g15-drop")
+            .with_app_id("arch-drop")
             .with_inner_size([1020.0, 680.0])
             .with_min_inner_size([800.0, 560.0]),
         ..Default::default()

@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=G15 // DROP
+Name=arch-drop
 GenericName=AirDrop Bridge
 Comment=Seamless Apple-ecosystem Wi-Fi AirDrop bridge (LocalSend v2 + Safari Web Portal + QR)
-Exec=/usr/local/bin/g15-drop
+Exec=/usr/local/bin/arch-drop
 Icon=network-wireless
 Terminal=false
 Categories=Network;FileTransfer;Utility;

@@ -143,6 +143,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-drop"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "eframe",
+ "egui",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -803,18 +815,6 @@ dependencies = [
  "futures-task",
  "pin-project-lite",
  "slab",
-]
-
-[[package]]
-name = "g15-drop"
-version = "0.1.0"
-dependencies = [
- "clap",
- "eframe",
- "egui",
- "serde",
- "serde_json",
- "toml",
 ]
 
 [[package]]

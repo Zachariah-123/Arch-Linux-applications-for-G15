@@ -117,14 +117,14 @@ impl Default for DropConfig {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
         let fp = format!(
-            "g15-drop-{}-{}",
+            "arch-drop-{}-{}",
             std::process::id(),
             unix_secs() % 1_000_000
         );
         Self {
-            alias: "Dell G15".to_string(),
+            alias: "Arch Linux".to_string(),
             port: DEFAULT_PORT,
-            save_dir: home.join("Downloads").join("G15-Drop"),
+            save_dir: home.join("Downloads").join("Arch-Drop"),
             auto_accept: false,
             notify_desktop: true,
             fingerprint: fp,
@@ -137,7 +137,7 @@ impl DropConfig {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        home.join(".config").join("g15-drop").join("config.toml")
+        home.join(".config").join("arch-drop").join("config.toml")
     }
 
     pub fn load() -> Self {

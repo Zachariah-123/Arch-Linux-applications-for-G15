@@ -1,9 +1,9 @@
 [package]
-name = "g15-drop"
+name = "arch-drop"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "G15 // DROP — Seamless Apple-ecosystem Wi-Fi AirDrop bridge in pure Rust (LocalSend v2 + zero-install Safari portal + QR)"
+description = "arch-drop — Seamless Apple-ecosystem Wi-Fi AirDrop bridge in pure Rust (LocalSend v2 + zero-install Safari portal + QR)"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
