@@ -56,6 +56,8 @@ enum Cmd {
     Mode { name: String },
     /// Set hardware keyboard brightness (0..100).
     Brightness { pct: u8 },
+    /// Cycle keyboard brightness (0% -> 25% -> 50% -> 75% -> 100% -> 0%).
+    Cycle,
     /// Apply a built-in or saved preset by name.
     Preset { name: String },
     /// Re-apply the last saved RGB configuration (ideal for Hyprland autostart).
@@ -664,6 +666,18 @@ fn run_cli(cmd: Cmd) -> Result<()> {
         }
         Cmd::Brightness { pct } => {
             cfg.brightness = pct.min(100);
+        }
+        Cmd::Cycle => {
+            cfg.brightness = match cfg.brightness {
+                0..=12 => 25,
+                13..=37 => 50,
+                38..=62 => 75,
+                63..=87 => 100,
+                _ => 0,
+            };
+            if cfg.brightness > 0 && cfg.mode == EffectMode::Off {
+                cfg.mode = EffectMode::Static;
+            }
         }
         Cmd::Preset { name } => {
             let found = cfg
