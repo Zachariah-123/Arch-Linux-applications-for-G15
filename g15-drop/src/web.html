@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>G15 // DROP</title>
+<style>
+  :root {
+    --bg: #07080f;
+    --panel: rgba(16, 20, 36, 0.78);
+    --cyan: #00f0ff;
+    --magenta: #ff00aa;
+    --yellow: #fcee0a;
+    --mint: #00ffa3;
+    --text: #ecf4ff;
+    --muted: #8ea1c4;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; min-height: 100vh; padding: 20px;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif;
+    background:
+      radial-gradient(circle at 15% 10%, rgba(0,240,255,0.16), transparent 45%),
+      radial-gradient(circle at 85% 90%, rgba(255,0,170,0.16), transparent 45%),
+      var(--bg);
+    color: var(--text);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .card {
+    width: 100%; max-width: 440px;
+    background: var(--panel);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    border: 1px solid rgba(0,240,255,0.35);
+    border-radius: 22px;
+    padding: 24px;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.55), 0 0 28px rgba(0,240,255,0.12);
+  }
+  .brand { font-family: ui-monospace, Menlo, monospace; font-weight: 800; font-size: 20px; letter-spacing: 0.06em; }
+  .brand .y { color: var(--yellow); } .brand .m { color: var(--magenta); } .brand .c { color: var(--cyan); }
+  .sub { color: var(--muted); font-size: 13px; margin: 4px 0 18px; }
+  .drop {
+    border: 1.5px dashed rgba(0,240,255,0.55);
+    border-radius: 16px; padding: 30px 16px; text-align: center;
+    background: rgba(0,240,255,0.05); cursor: pointer; transition: 0.18s;
+    display: block;
+  }
+  .drop.drag { background: rgba(0,240,255,0.16); border-color: var(--magenta); transform: scale(1.01); }
+  .drop input { display: none; }
+  .drop .icon { font-size: 32px; margin-bottom: 8px; }
+  .drop .title { font-weight: 700; font-size: 16px; }
+  .drop .hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .btn {
+    width: 100%; margin-top: 12px; padding: 13px; border-radius: 12px;
+    border: 0; font-weight: 700; font-size: 14px; cursor: pointer;
+    background: linear-gradient(90deg, var(--cyan), var(--magenta)); color: #05060c;
+  }
+  .bar-wrap { margin-top: 14px; background: rgba(255,255,255,0.08); border-radius: 99px; height: 8px; overflow: hidden; display: none; }
+  .bar { height: 100%; width: 0%; background: linear-gradient(90deg, var(--cyan), var(--mint)); transition: width 0.1s; }
+  .status { margin-top: 10px; font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--mint); min-height: 18px; text-align: center; }
+  .section { margin-top: 22px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.1); }
+  .stitle { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--cyan); letter-spacing: 0.1em; margin-bottom: 8px; }
+  .file-row { display: flex; justify-content: space-between; align-items: center; padding: 9px 12px; border-radius: 10px; background: rgba(255,255,255,0.05); margin-bottom: 6px; font-size: 13px; }
+  .file-row a { color: var(--cyan); text-decoration: none; font-weight: 700; font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+  textarea { width: 100%; border-radius: 10px; border: 1px solid rgba(255,255,255,0.14); background: rgba(0,0,0,0.28); color: var(--text); padding: 10px; font-size: 13px; resize: vertical; min-height: 54px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="brand"><span class="y">G15</span> <span class="m">//</span> <span class="c">DROP</span></div>
+  <div class="sub">AirDrop bridge to <strong>Dell G15 5530</strong> · full Wi-Fi speed</div>
+
+  <label class="drop" id="dropzone">
+    <input type="file" id="fileInput" multiple />
+    <div class="icon">📡</div>
+    <div class="title">Tap to send photos, videos, or files</div>
+    <div class="hint">Works directly from iPhone, iPad, or Mac Safari</div>
+  </label>
+
+  <div class="bar-wrap" id="barWrap"><div class="bar" id="bar"></div></div>
+  <div class="status" id="status"></div>
+
+  <div class="section">
+    <div class="stitle">SEND TEXT / LINK</div>
+    <textarea id="note" placeholder="Paste text or a URL to beam straight to your laptop..."></textarea>
+    <button class="btn" id="sendNote">Send Text to Dell G15</button>
+  </div>
+
+  <div class="section" id="sharedSection" style="display:none">
+    <div class="stitle">FROM DELL G15</div>
+    <div id="sharedList"></div>
+  </div>
+</div>
+
+<script>
+const input = document.getElementById('fileInput');
+const dz = document.getElementById('dropzone');
+const barWrap = document.getElementById('barWrap');
+const bar = document.getElementById('bar');
+const status = document.getElementById('status');
+
+async function uploadFiles(files) {
+  if (!files || !files.length) return;
+  barWrap.style.display = 'block';
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    status.textContent = `Sending ${i + 1}/${files.length}: ${f.name}...`;
+    await new Promise((resolve) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `/api/quick-drop?name=${encodeURIComponent(f.name)}`);
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) bar.style.width = `${Math.round((e.loaded / e.total) * 100)}%`;
+      };
+      xhr.onload = () => resolve();
+      xhr.onerror = () => resolve();
+      xhr.send(f);
+    });
+  }
+  bar.style.width = '100%';
+  status.textContent = `✓ Dropped ${files.length} file(s) to Dell G15!`;
+  input.value = '';
+}
+
+input.onchange = () => uploadFiles(input.files);
+dz.ondragover = (e) => { e.preventDefault(); dz.classList.add('drag'); };
+dz.ondragleave = () => dz.classList.remove('drag');
+dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove('drag'); uploadFiles(e.dataTransfer.files); };
+
+document.getElementById('sendNote').onclick = async () => {
+  const txt = document.getElementById('note').value.trim();
+  if (!txt) return;
+  await fetch('/api/quick-drop?name=note.txt', { method: 'POST', body: txt });
+  document.getElementById('note').value = '';
+  status.textContent = '✓ Sent text straight to Dell G15!';
+};
+
+async function loadShared() {
+  try {
+    const res = await fetch('/api/shared');
+    const items = await res.json();
+    const sec = document.getElementById('sharedSection');
+    const list = document.getElementById('sharedList');
+    if (!items.length) { sec.style.display = 'none'; return; }
+    sec.style.display = 'block';
+    list.innerHTML = items.map(it =>
+      `<div class="file-row"><span>${it.name}</span><a href="/download/${it.id}">GET</a></div>`
+    ).join('');
+  } catch (_) {}
+}
+loadShared();
+setInterval(loadShared, 3000);
+</script>
+</body>
+</html>
