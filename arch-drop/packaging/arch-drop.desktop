@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
 Name=arch-drop
-GenericName=AirDrop Bridge
-Comment=Seamless Apple-ecosystem Wi-Fi AirDrop bridge (LocalSend v2 + Safari Web Portal + QR)
+GenericName=Native Apple AirDrop
+Comment=Native Apple AirDrop (AWDL) desktop frontend for Arch Linux powered by owly
 Exec=/usr/local/bin/arch-drop
 Icon=network-wireless
 Terminal=false
 Categories=Network;FileTransfer;Utility;
-Keywords=airdrop;apple;iphone;mac;localsend;transfer;drop;wifi;
+Keywords=airdrop;awdl;apple;iphone;mac;owly;transfer;

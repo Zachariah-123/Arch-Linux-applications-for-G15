@@ -1,24 +1,24 @@
-mod protocol;
-mod qr;
-mod server;
+mod owly;
 
 use clap::{Parser, Subcommand};
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, RichText, Sense,
-    Shape, Stroke, Style, Visuals,
+    Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, RichText, Sense, Stroke, Style,
+    Visuals,
 };
-use protocol::{detect_lan_ip, human_size, DropConfig, Peer};
-use qr::QrMatrix;
-use server::{send_announcement, send_file_to_peer, start_services, ServerState};
+use owly::{
+    check_owlyd_active, find_owly_bin, notify, AirDropPeer, DropConfig, IncomingRequest,
+    OwlyEvent, OwlySession, TransferRecord,
+};
+use std::collections::VecDeque;
 use std::f32::consts::TAU;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 const APP_NAME: &str = "arch-drop";
 
+// Cyberpunk 2077 × Apple AirDrop palette
 const BG_BASE: Color32 = Color32::from_rgb(7, 8, 15);
 const BG_PANEL: Color32 = Color32::from_rgb(13, 16, 29);
 const BG_ELEVATED: Color32 = Color32::from_rgb(19, 24, 42);
@@ -34,7 +34,7 @@ const MINT: Color32 = Color32::from_rgb(0, 255, 163);
 const CYBER_RED: Color32 = Color32::from_rgb(255, 42, 109);
 
 #[derive(Parser, Debug)]
-#[command(name = "arch-drop", about = "Apple-ecosystem AirDrop bridge for Arch Linux (LocalSend v2 + Safari Web Portal + QR)")]
+#[command(name = "arch-drop", about = "Native Apple AirDrop (AWDL) desktop frontend powered by owly")]
 struct Args {
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -42,56 +42,261 @@ struct Args {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
-    /// Run headless receiver daemon on port 53317.
-    Daemon,
-    /// Print the local AirDrop web portal URL.
-    Url,
+    /// Check owly / owlyd native AWDL AirDrop backend status.
+    Status,
+    /// Open arch-drop and immediately pass through files queued to send.
+    Send { files: Vec<PathBuf> },
 }
 
-struct DropApp {
-    state: Arc<Mutex<ServerState>>,
-    lan_ip: String,
-    url: String,
-    qr: Option<QrMatrix>,
-    started_at: Instant,
-    share_path_input: String,
-    server_error: Option<String>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RadioState {
+    Off,
+    Starting,
+    Active,
+}
+
+struct ArchDropApp {
+    config: DropConfig,
+    owly_bin: Option<PathBuf>,
+    owlyd_active: bool,
+    session: Option<OwlySession>,
+    rx: Receiver<OwlyEvent>,
+
+    radio_state: RadioState,
+    receiver_ready: bool,
+    browsing: bool,
+    sending: bool,
+    peers: Vec<AirDropPeer>,
+    pending_requests: Vec<IncomingRequest>,
+    queued_files: Vec<PathBuf>,
+    file_input: String,
+    history: Vec<TransferRecord>,
+    logs: VecDeque<String>,
     toast: Option<(String, bool, Instant)>,
+    started_at: Instant,
+    show_logs: bool,
 }
 
-impl DropApp {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+impl ArchDropApp {
+    fn new(cc: &eframe::CreationContext<'_>, queued_files: Vec<PathBuf>) -> Self {
         apply_theme(&cc.egui_ctx);
-        let cfg = DropConfig::load();
-        let port = cfg.port;
-        let state = Arc::new(Mutex::new(ServerState::new(cfg)));
-        let server_error = start_services(state.clone(), port).err();
-        let lan_ip = detect_lan_ip();
-        let url = format!("http://{lan_ip}:{port}/");
-        let qr = qr::encode(&url);
+        let config = DropConfig::load();
+        let owly_bin = find_owly_bin();
+        let owlyd_active = check_owlyd_active();
+        let (tx, rx) = mpsc::channel();
+        let session = owly_bin.clone().map(|bin| OwlySession::new(bin, tx));
 
         Self {
-            state,
-            lan_ip,
-            url,
-            qr,
-            started_at: Instant::now(),
-            share_path_input: String::new(),
-            server_error,
+            config,
+            owly_bin,
+            owlyd_active,
+            session,
+            rx,
+            radio_state: RadioState::Off,
+            receiver_ready: false,
+            browsing: false,
+            sending: false,
+            peers: Vec::new(),
+            pending_requests: Vec::new(),
+            queued_files,
+            file_input: String::new(),
+            history: Vec::new(),
+            logs: VecDeque::with_capacity(60),
             toast: None,
+            started_at: Instant::now(),
+            show_logs: false,
         }
     }
 
-    fn set_toast(&mut self, msg: impl Into<String>, is_err: bool) {
-        self.toast = Some((msg.into(), is_err, Instant::now() + Duration::from_secs(3)));
+    fn toast(&mut self, msg: impl Into<String>, is_err: bool) {
+        self.toast = Some((msg.into(), is_err, Instant::now() + Duration::from_secs(4)));
+    }
+
+    fn push_log(&mut self, line: String) {
+        self.logs.push_back(line);
+        while self.logs.len() > 60 {
+            self.logs.pop_front();
+        }
+    }
+
+    fn toggle_radio(&mut self) {
+        let Some(sess) = self.session.as_mut() else {
+            self.toast("Install owly first (`yay -S owly`)", true);
+            return;
+        };
+        if sess.is_radio_running() {
+            sess.stop_all();
+            self.radio_state = RadioState::Off;
+            self.receiver_ready = false;
+            self.browsing = false;
+            self.pending_requests.clear();
+            self.peers.clear();
+            self.toast("AirDrop radio OFF — regular Wi-Fi restored", false);
+        } else {
+            match sess.start_radio() {
+                Ok(()) => {
+                    self.radio_state = RadioState::Starting;
+                    self.toast("Starting AWDL radio (Wi-Fi pauses during session)...", false);
+                }
+                Err(e) => {
+                    self.toast(e, true);
+                }
+            }
+        }
+    }
+
+    fn start_scan(&mut self) {
+        if let Some(sess) = &self.session {
+            self.browsing = true;
+            sess.browse(self.config.browse_seconds);
+        }
+    }
+
+    fn ingest_events(&mut self) {
+        while let Ok(ev) = self.rx.try_recv() {
+            match ev {
+                OwlyEvent::RadioReady => {
+                    self.radio_state = RadioState::Active;
+                    self.toast("AirDrop radio LIVE — set iPhone to Everyone for 10 min", false);
+                    let save_dir = self.config.save_dir.clone();
+                    let auto_accept = self.config.auto_accept;
+                    let mut recv_err = None;
+                    if let Some(sess) = &mut self.session {
+                        if let Err(e) = sess.start_receiver(&save_dir, auto_accept) {
+                            recv_err = Some(e);
+                        }
+                        self.browsing = true;
+                        sess.browse(self.config.browse_seconds);
+                    }
+                    if let Some(e) = recv_err {
+                        self.push_log(e.clone());
+                        self.toast(e, true);
+                    }
+                }
+                OwlyEvent::RadioStopped(reason) => {
+                    self.radio_state = RadioState::Off;
+                    self.receiver_ready = false;
+                    self.browsing = false;
+                    self.pending_requests.clear();
+                    self.push_log(reason);
+                }
+                OwlyEvent::ReceiverReady => {
+                    self.receiver_ready = true;
+                    self.push_log("receiver: ready (visible in iPhone AirDrop!)".into());
+                }
+                OwlyEvent::ReceiverStopped(r) => {
+                    self.receiver_ready = false;
+                    self.push_log(r);
+                }
+                OwlyEvent::Request(req) => {
+                    notify(
+                        self.config.notify_desktop,
+                        "Incoming AirDrop",
+                        &format!("{} wants to send {}", req.sender, req.items.join(", ")),
+                    );
+                    if !self.config.auto_accept {
+                        self.pending_requests.push(req);
+                    } else {
+                        self.toast(format!("Auto-accepting from {}", req.sender), false);
+                    }
+                }
+                OwlyEvent::Withdrawn(id) => {
+                    self.pending_requests.retain(|r| r.id != id);
+                }
+                OwlyEvent::Received { paths } => {
+                    for p in paths {
+                        let label = p
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("file")
+                            .to_string();
+                        notify(self.config.notify_desktop, "AirDrop Received", &label);
+                        self.history.insert(
+                            0,
+                            TransferRecord {
+                                label,
+                                detail: "Received via AirDrop".into(),
+                                path: Some(p),
+                                outbound: false,
+                                failed: false,
+                            },
+                        );
+                    }
+                    self.toast("AirDrop transfer complete!", false);
+                }
+                OwlyEvent::Urls { urls } => {
+                    for u in urls {
+                        self.history.insert(
+                            0,
+                            TransferRecord {
+                                label: u,
+                                detail: "AirDropped link".into(),
+                                path: None,
+                                outbound: false,
+                                failed: false,
+                            },
+                        );
+                    }
+                }
+                OwlyEvent::TransferFailed { reason } => {
+                    self.history.insert(
+                        0,
+                        TransferRecord {
+                            label: "Transfer failed".into(),
+                            detail: reason.clone(),
+                            path: None,
+                            outbound: false,
+                            failed: true,
+                        },
+                    );
+                    self.toast(format!("Transfer failed: {reason}"), true);
+                }
+                OwlyEvent::PeerFound(peer) => {
+                    if let Some(existing) = self.peers.iter_mut().find(|p| p.id == peer.id) {
+                        *existing = peer;
+                    } else {
+                        self.peers.push(peer);
+                    }
+                }
+                OwlyEvent::BrowseFinished => {
+                    self.browsing = false;
+                }
+                OwlyEvent::SendResult {
+                    ok,
+                    message,
+                    peer_name,
+                    file_label,
+                } => {
+                    self.sending = false;
+                    self.history.insert(
+                        0,
+                        TransferRecord {
+                            label: file_label,
+                            detail: if ok {
+                                format!("Sent to {peer_name}")
+                            } else {
+                                message.clone()
+                            },
+                            path: None,
+                            outbound: true,
+                            failed: !ok,
+                        },
+                    );
+                    self.toast(message, !ok);
+                }
+                OwlyEvent::Log(line) => {
+                    self.push_log(line);
+                }
+            }
+        }
     }
 }
 
-impl eframe::App for DropApp {
+impl eframe::App for ArchDropApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ctx.request_repaint_after(Duration::from_millis(50));
+        self.ingest_events();
 
-        // Handle OS drag-and-drop straight onto the window!
+        // Capture OS drag-and-drop files onto the window for one-click AirDrop send
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -100,44 +305,24 @@ impl eframe::App for DropApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            let mut added = 0;
-            if let Ok(mut g) = self.state.lock() {
-                for p in &dropped {
-                    if g.add_shared_file(p).is_ok() {
-                        added += 1;
-                    }
+            for p in dropped {
+                if !self.queued_files.contains(&p) {
+                    self.queued_files.push(p);
                 }
             }
-            if added > 0 {
-                self.set_toast(format!("SHARED {added} FILE(S) TO WEB DROP"), false);
-            }
+            self.toast("Queued file(s) — click SEND on a nearby iPhone", false);
         }
 
-        // Snapshot live state cleanly
-        let (alias, port, auto_accept, save_dir, peers, offer, progress, history, shared, status_line) = {
-            let g = self.state.lock().unwrap();
-            let mut peer_list: Vec<Peer> = g.peers.values().cloned().collect();
-            peer_list.sort_by(|a, b| a.info.alias.cmp(&b.info.alias));
-            (
-                g.config.alias.clone(),
-                g.config.port,
-                g.config.auto_accept,
-                g.config.save_dir.clone(),
-                peer_list,
-                g.pending_offer.clone(),
-                g.active_progress.clone(),
-                g.history.clone(),
-                g.shared.clone(),
-                g.status_line.clone(),
-            )
-        };
+        if self.radio_state != RadioState::Off || self.browsing || !self.pending_requests.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
 
         let elapsed = self.started_at.elapsed().as_secs_f32();
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG_BASE).inner_margin(Margin::same(16)))
             .show(ctx, |ui| {
-                // Header
+                // Header Deck
                 cyber_card(CYAN).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
@@ -147,74 +332,141 @@ impl eframe::App for DropApp {
                                 ui.label(RichText::new("DROP").monospace().size(21.0).strong().color(CYAN));
                             });
                             ui.label(
-                                RichText::new(format!(
-                                    "ALIAS: {alias}  ·  {}:{}  ·  LocalSend v2 + Safari Web AirDrop",
-                                    self.lan_ip, port
-                                ))
+                                RichText::new(
+                                    "NATIVE APPLE AIRDROP (AWDL)  ·  NO LINKS  ·  NO 3RD-PARTY IPHONE APPS",
+                                )
                                 .monospace()
-                                .size(10.5)
+                                .size(10.0)
                                 .color(TEXT_MUTED),
                             );
                         });
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (btn_text, btn_col, fg) = match self.radio_state {
+                                RadioState::Off => ("RADIO // ON", CYAN, BG_BASE),
+                                RadioState::Starting => ("STARTING...", YELLOW, BG_BASE),
+                                RadioState::Active => ("RADIO // OFF", CYBER_RED, TEXT_PRIMARY),
+                            };
+                            let radio_btn = egui::Button::new(
+                                RichText::new(btn_text).monospace().strong().size(12.0).color(fg),
+                            )
+                            .fill(btn_col)
+                            .corner_radius(CornerRadius::same(4))
+                            .min_size(egui::vec2(126.0, 32.0));
+                            if ui.add_enabled(self.owly_bin.is_some(), radio_btn).clicked() {
+                                self.toggle_radio();
+                            }
+
                             if ui
-                                .button(RichText::new("OPEN FOLDER").monospace().size(11.0).color(CYAN))
+                                .button(RichText::new("LOGS").monospace().size(11.0).color(YELLOW))
                                 .clicked()
                             {
-                                let _ = Command::new("xdg-open").arg(&save_dir).spawn();
+                                self.show_logs = !self.show_logs;
                             }
+
                             if ui
-                                .button(RichText::new("PING LAN").monospace().size(11.0).color(YELLOW))
+                                .button(RichText::new("FOLDER").monospace().size(11.0).color(CYAN))
                                 .clicked()
                             {
-                                send_announcement(&self.state, port);
-                                self.set_toast("BROADCASTED DISCOVERY BEACON", false);
-                            }
-                            let mut aa = auto_accept;
-                            if ui
-                                .checkbox(&mut aa, RichText::new("AUTO-ACCEPT").monospace().size(10.5))
-                                .changed()
-                            {
-                                if let Ok(mut g) = self.state.lock() {
-                                    g.config.auto_accept = aa;
-                                    g.config.save();
-                                }
+                                let _ = std::fs::create_dir_all(&self.config.save_dir);
+                                let _ = Command::new("xdg-open").arg(&self.config.save_dir).spawn();
                             }
                         });
                     });
                 });
 
-                if let Some(err) = &self.server_error {
+                // Onboarding banner when owly isn't installed yet
+                if self.owly_bin.is_none() {
                     ui.add_space(6.0);
                     egui::Frame::new()
-                        .fill(alpha(CYBER_RED, 28))
-                        .stroke(Stroke::new(1.0_f32, CYBER_RED))
+                        .fill(alpha(YELLOW, 20))
+                        .stroke(Stroke::new(1.0_f32, YELLOW))
                         .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::same(10))
+                        .inner_margin(Margin::symmetric(12, 9))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(format!("SERVER ERROR // {err}")).monospace().color(CYBER_RED));
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("BACKEND MISSING // INSTALL OWLY (NATIVE RUST AWDL ENGINE FOR INTEL iwlwifi)")
+                                        .monospace()
+                                        .strong()
+                                        .size(11.0)
+                                        .color(YELLOW),
+                                );
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.code("yay -S owly");
+                                    ui.label(RichText::new("then").size(11.5).color(TEXT_SECONDARY));
+                                    ui.code("sudo systemctl enable --now owlyd");
+                                });
+                                ui.label(
+                                    RichText::new("Note: On Intel AX201/CNVi (iwlwifi), owly runs in Exclusive Mode — Wi-Fi pauses while RADIO is ON and auto-reconnects when you turn it OFF or close arch-drop.")
+                                        .size(11.0)
+                                        .color(TEXT_MUTED),
+                                );
+                            });
+                        });
+                } else if !self.owlyd_active {
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .fill(alpha(CYAN, 18))
+                        .stroke(Stroke::new(1.0_f32, alpha(CYAN, 130)))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(12, 7))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("START OWLYD SERVICE //").monospace().color(CYAN));
+                                ui.code("sudo systemctl enable --now owlyd");
+                            });
                         });
                 }
 
                 ui.add_space(8.0);
 
                 ui.columns(2, |cols| {
-                    // Left column: Animated AirDrop Radar + Peers + Active Progress
+                    // Left: Live AirDrop Radar + Nearby Apple Devices
                     cyber_card(CYAN).show(&mut cols[0], |ui| {
-                        ui.label(RichText::new("RADAR // NEARBY APPLE & LOCALSEND PEERS").monospace().size(11.0).strong().color(CYAN));
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("AIRDROP RADAR // NEARBY APPLE DEVICES")
+                                    .monospace()
+                                    .size(11.0)
+                                    .strong()
+                                    .color(CYAN),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let can_scan = self.radio_state == RadioState::Active && !self.browsing;
+                                if ui
+                                    .add_enabled(
+                                        can_scan,
+                                        egui::Button::new(
+                                            RichText::new(if self.browsing { "SCANNING..." } else { "SCAN" })
+                                                .monospace()
+                                                .size(10.5)
+                                                .color(CYAN),
+                                        ),
+                                    )
+                                    .clicked()
+                                {
+                                    self.start_scan();
+                                }
+                            });
+                        });
                         ui.add_space(4.0);
-                        draw_radar(ui, &peers, elapsed);
+                        draw_radar(ui, &self.peers, self.radio_state, self.receiver_ready, elapsed);
                         ui.add_space(6.0);
 
-                        if peers.is_empty() {
+                        if self.peers.is_empty() {
                             ui.label(
-                                RichText::new("No LocalSend peers detected yet.\nInstall free 'LocalSend' from iOS/macOS App Store — OR scan the QR code with iPhone Camera for zero-install AirDrop!")
-                                    .size(11.5)
-                                    .color(TEXT_MUTED),
+                                RichText::new(match self.radio_state {
+                                    RadioState::Off => "Turn RADIO // ON to appear in your iPhone's AirDrop share sheet.",
+                                    RadioState::Starting => "Acquiring Intel iwlwifi exclusive AWDL lease on channel 6...",
+                                    RadioState::Active => "Set iPhone AirDrop to 'Everyone for 10 Minutes' and open Share Sheet.",
+                                })
+                                .size(11.5)
+                                .color(TEXT_MUTED),
                             );
                         } else {
-                            for p in &peers {
+                            let peer_snapshot = self.peers.clone();
+                            for p in peer_snapshot {
                                 egui::Frame::new()
                                     .fill(BG_ELEVATED)
                                     .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
@@ -223,38 +475,40 @@ impl eframe::App for DropApp {
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             ui.vertical(|ui| {
-                                                ui.label(RichText::new(&p.info.alias).strong().color(TEXT_PRIMARY));
+                                                ui.label(RichText::new(&p.name).strong().color(TEXT_PRIMARY));
                                                 ui.label(
-                                                    RichText::new(format!(
-                                                        "{} · {}",
-                                                        p.info.device_model.as_deref().unwrap_or("Device"),
-                                                        p.ip
-                                                    ))
-                                                    .monospace()
-                                                    .size(10.5)
-                                                    .color(TEXT_MUTED),
+                                                    RichText::new(format!("{} · {}", p.id, p.address))
+                                                        .monospace()
+                                                        .size(10.0)
+                                                        .color(TEXT_MUTED),
                                                 );
                                             });
                                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                let can_send = !self.share_path_input.trim().is_empty();
+                                                let can_send = !self.queued_files.is_empty()
+                                                    && !self.sending
+                                                    && self.radio_state == RadioState::Active;
                                                 if ui
                                                     .add_enabled(
                                                         can_send,
-                                                        egui::Button::new(RichText::new("SEND").monospace().size(11.0).color(CYAN)),
+                                                        egui::Button::new(
+                                                            RichText::new(if self.sending { "SENDING..." } else { "AIRDROP" })
+                                                                .monospace()
+                                                                .strong()
+                                                                .size(11.0)
+                                                                .color(BG_BASE),
+                                                        )
+                                                        .fill(MINT),
                                                     )
                                                     .clicked()
                                                 {
-                                                    let fp = PathBuf::from(self.share_path_input.trim());
-                                                    let st = self.state.clone();
-                                                    let peer = p.clone();
-                                                    thread::spawn(move || {
-                                                        if let Err(err) = send_file_to_peer(st.clone(), peer, fp) {
-                                                            if let Ok(mut g) = st.lock() {
-                                                                g.status_line = format!("Send failed: {err}");
-                                                            }
-                                                        }
-                                                    });
-                                                    self.set_toast(format!("SENDING TO {}...", p.info.alias), false);
+                                                    if let Some(sess) = &self.session {
+                                                        self.sending = true;
+                                                        sess.send_files(
+                                                            p.id.clone(),
+                                                            p.name.clone(),
+                                                            self.queued_files.clone(),
+                                                        );
+                                                    }
                                                 }
                                             });
                                         });
@@ -262,94 +516,104 @@ impl eframe::App for DropApp {
                                 ui.add_space(4.0);
                             }
                         }
-
-                        if let Some((fname, done, total)) = &progress {
-                            ui.add_space(6.0);
-                            let frac = (*done as f32 / (*total).max(1) as f32).clamp(0.0, 1.0);
-                            ui.label(
-                                RichText::new(format!(
-                                    "TX // {}  ({} / {})",
-                                    fname,
-                                    human_size(*done),
-                                    human_size(*total)
-                                ))
-                                .monospace()
-                                .size(11.0)
-                                .color(MINT),
-                            );
-                            ui.add(egui::ProgressBar::new(frac).fill(CYAN).desired_height(8.0));
-                        }
                     });
 
-                    // Right column: QR Code Web AirDrop + Send / Share + Recent History
+                    // Right: Send Queue + Settings + History
                     cyber_card(MAGENTA).show(&mut cols[1], |ui| {
-                        ui.label(RichText::new("QR // ZERO-INSTALL IPHONE AIRDROP").monospace().size(11.0).strong().color(MAGENTA));
-                        ui.add_space(6.0);
-
-                        ui.horizontal(|ui| {
-                            if let Some(matrix) = &self.qr {
-                                draw_qr(ui, matrix, 138.0);
-                            }
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("1. Point iPhone Camera").size(12.0).color(TEXT_PRIMARY));
-                                ui.label(RichText::new("2. Tap link in Safari").size(12.0).color(TEXT_PRIMARY));
-                                ui.label(RichText::new("3. Send photos, files & text").size(12.0).color(TEXT_PRIMARY));
-                                ui.add_space(8.0);
-                                ui.code(&self.url);
-                                if ui.button(RichText::new("COPY URL").monospace().size(11.0).color(CYAN)).clicked() {
-                                    ctx.copy_text(self.url.clone());
-                                    self.set_toast("COPIED DROP URL", false);
-                                }
-                            });
-                        });
-
-                        ui.add_space(10.0);
-                        ui.separator();
-                        ui.label(RichText::new("SEND / SHARE FILE TO APPLE DEVICE").monospace().size(11.0).strong().color(YELLOW));
+                        ui.label(
+                            RichText::new("SEND QUEUE // DROP FILES ON WINDOW")
+                                .monospace()
+                                .size(11.0)
+                                .strong()
+                                .color(MAGENTA),
+                        );
                         ui.horizontal(|ui| {
                             ui.add(
-                                egui::TextEdit::singleline(&mut self.share_path_input)
-                                    .hint_text("Drag file onto window or enter path...")
+                                egui::TextEdit::singleline(&mut self.file_input)
+                                    .hint_text("File path to AirDrop...")
                                     .desired_width(250.0),
                             );
-                            if ui
-                                .button(RichText::new("SHARE").monospace().size(11.0).color(YELLOW))
-                                .clicked()
-                            {
-                                let p = PathBuf::from(self.share_path_input.trim());
-                                let res = self.state.lock().unwrap().add_shared_file(&p);
-                                match res {
-                                    Ok(()) => self.set_toast("ADDED TO WEB PORTAL", false),
-                                    Err(e) => self.set_toast(format!("ERROR // {e}"), true),
+                            if ui.button(RichText::new("ADD").monospace().size(11.0).color(CYAN)).clicked() {
+                                let p = PathBuf::from(self.file_input.trim());
+                                if p.is_file() {
+                                    self.queued_files.push(p);
+                                    self.file_input.clear();
+                                } else {
+                                    self.toast("File does not exist", true);
                                 }
                             }
                         });
-                        if !shared.is_empty() {
+
+                        if self.queued_files.is_empty() {
                             ui.label(
-                                RichText::new(format!("{} file(s) ready for iPhone download", shared.len()))
-                                    .monospace()
-                                    .size(10.5)
-                                    .color(MINT),
+                                RichText::new("Drag files straight onto this window to queue for AirDrop.")
+                                    .size(11.0)
+                                    .color(TEXT_MUTED),
                             );
+                        } else {
+                            let mut rm = None;
+                            for (i, f) in self.queued_files.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+                                    ui.label(RichText::new(format!("• {name}")).size(12.0).color(TEXT_PRIMARY));
+                                    if ui.small_button("✕").clicked() {
+                                        rm = Some(i);
+                                    }
+                                });
+                            }
+                            if let Some(i) = rm {
+                                self.queued_files.remove(i);
+                            }
                         }
 
                         ui.add_space(8.0);
                         ui.separator();
-                        ui.label(RichText::new("RECENT DROPS").monospace().size(11.0).strong().color(MINT));
-                        egui::ScrollArea::vertical().max_height(155.0).show(ui, |ui| {
-                            if history.is_empty() {
-                                ui.label(RichText::new("Drops saved to ~/Downloads/Arch-Drop/").size(11.0).color(TEXT_MUTED));
+                        ui.label(RichText::new("SETTINGS").monospace().size(11.0).strong().color(YELLOW));
+                        if ui
+                            .checkbox(&mut self.config.auto_accept, "Auto-accept incoming AirDrops")
+                            .changed()
+                        {
+                            self.config.save();
+                        }
+                        if ui
+                            .checkbox(&mut self.config.notify_desktop, "Desktop notifications")
+                            .changed()
+                        {
+                            self.config.save();
+                        }
+                        ui.label(
+                            RichText::new(format!("Save dir: {}", self.config.save_dir.display()))
+                                .monospace()
+                                .size(10.0)
+                                .color(TEXT_MUTED),
+                        );
+
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.label(RichText::new("RECENT TRANSFERS").monospace().size(11.0).strong().color(MINT));
+                        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                            if self.history.is_empty() {
+                                ui.label(RichText::new("No transfers yet.").size(11.0).color(TEXT_MUTED));
                             }
-                            for item in history.iter().take(12) {
+                            for rec in self.history.iter().take(15) {
                                 ui.horizontal(|ui| {
-                                    let tag = if item.outbound { "OUT" } else { "IN " };
-                                    let col = if item.outbound { YELLOW } else { MINT };
+                                    let (tag, col) = if rec.failed {
+                                        ("ERR", CYBER_RED)
+                                    } else if rec.outbound {
+                                        ("OUT", YELLOW)
+                                    } else {
+                                        ("IN ", MINT)
+                                    };
                                     ui.label(RichText::new(tag).monospace().size(10.0).color(col));
-                                    if ui.link(&item.name).clicked() {
-                                        let _ = Command::new("xdg-open").arg(&item.path).spawn();
+                                    if let Some(p) = &rec.path {
+                                        if ui.link(&rec.label).clicked() {
+                                            let _ = Command::new("xdg-open").arg(p).spawn();
+                                        }
+                                    } else {
+                                        ui.label(&rec.label);
                                     }
                                     ui.label(
-                                        RichText::new(format!("{} · {}", human_size(item.size), item.sender))
+                                        RichText::new(&rec.detail)
                                             .monospace()
                                             .size(10.0)
                                             .color(TEXT_MUTED),
@@ -360,10 +624,18 @@ impl eframe::App for DropApp {
                     });
                 });
 
-                // Bottom status line
+                // Status / Toast row
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("SYS // {status_line}")).monospace().size(10.5).color(TEXT_MUTED));
+                    let st = match (self.radio_state, self.receiver_ready) {
+                        (RadioState::Off, _) => "IDLE // Wi-Fi normal",
+                        (RadioState::Starting, _) => "AWDL // Switching Intel radio to Exclusive Mode...",
+                        (RadioState::Active, false) => "AWDL // Radio up, starting AirDrop receiver...",
+                        (RadioState::Active, true) => "AWDL // VISIBLE IN IPHONE AIRDROP SHARE SHEET",
+                    };
+                    ui.label(RichText::new(st).monospace().size(10.5).color(
+                        if self.receiver_ready { MINT } else { TEXT_MUTED }
+                    ));
                     if let Some((msg, is_err, until)) = &self.toast {
                         if Instant::now() < *until {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -378,137 +650,142 @@ impl eframe::App for DropApp {
                         }
                     }
                 });
-            });
 
-        // Native AirDrop-style Accept / Decline popup!
-        if let Some(off) = offer {
-            egui::Window::new("AIRDROP // INCOMING TRANSFER")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                .show(ctx, |ui| {
-                    ui.set_min_width(360.0);
-                    ui.label(
-                        RichText::new(format!("{} ({})", off.sender_alias, off.sender_model))
-                            .strong()
-                            .size(16.0)
-                            .color(CYAN),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "From {} · {} file(s) · {}",
-                            off.sender_ip,
-                            off.files.len(),
-                            human_size(off.total_bytes)
-                        ))
-                        .monospace()
-                        .size(11.5)
-                        .color(TEXT_SECONDARY),
-                    );
-                    ui.add_space(6.0);
-                    for f in off.files.iter().take(6) {
-                        ui.label(RichText::new(format!("• {} ({})", f.file_name, human_size(f.size))).size(12.0));
+                // Native incoming AirDrop approval prompt!
+                if let Some(req) = self.pending_requests.first().cloned() {
+                    let elapsed_req = req.received_at.elapsed().as_secs_f32();
+                    let rem = (req.timeout_secs as f32 - elapsed_req).max(0.0);
+                    let frac = (rem / req.timeout_secs.max(1) as f32).clamp(0.0, 1.0);
+                    let mut decision: Option<bool> = None;
+
+                    egui::Window::new("AIRDROP // INCOMING REQUEST")
+                        .collapsible(false)
+                        .resizable(false)
+                        .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                        .show(ctx, |ui| {
+                            ui.set_min_width(360.0);
+                            ui.label(RichText::new(&req.sender).strong().size(17.0).color(CYAN));
+                            ui.label(RichText::new("wants to AirDrop:").size(12.0).color(TEXT_SECONDARY));
+                            ui.add_space(4.0);
+                            for item in req.items.iter().take(6) {
+                                ui.label(RichText::new(format!("• {item}")).size(12.5).color(TEXT_PRIMARY));
+                            }
+                            ui.add_space(8.0);
+                            ui.add(egui::ProgressBar::new(frac).fill(CYAN).desired_height(6.0));
+                            ui.label(RichText::new(format!("{rem:.0}s remaining")).monospace().size(10.0).color(TEXT_MUTED));
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new("ACCEPT").monospace().strong().color(BG_BASE))
+                                            .fill(MINT)
+                                            .min_size(egui::vec2(130.0, 32.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    decision = Some(true);
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new("DECLINE").monospace().strong().color(CYBER_RED))
+                                            .min_size(egui::vec2(130.0, 32.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    decision = Some(false);
+                                }
+                            });
+                        });
+
+                    if let Some(accept) = decision {
+                        if let Some(sess) = &mut self.session {
+                            sess.respond_request(req.id, accept);
+                        }
+                        self.pending_requests.retain(|r| r.id != req.id);
                     }
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        let accept = egui::Button::new(
-                            RichText::new("ACCEPT").monospace().strong().color(BG_BASE),
-                        )
-                        .fill(MINT)
-                        .min_size(egui::vec2(130.0, 32.0));
-                        let decline = egui::Button::new(
-                            RichText::new("DECLINE").monospace().strong().color(CYBER_RED),
-                        )
-                        .min_size(egui::vec2(130.0, 32.0));
-                        if ui.add(accept).clicked() {
-                            if let Ok(mut g) = self.state.lock() {
-                                if let Some(tx) = g.decision_tx.take() {
-                                    let _ = tx.send(true);
+                }
+
+                // Diagnostics Log Drawer
+                if self.show_logs {
+                    let mut open = self.show_logs;
+                    egui::Window::new("OWLY // LIVE LOGS")
+                        .open(&mut open)
+                        .default_size([560.0, 260.0])
+                        .show(ctx, |ui| {
+                            egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+                                for l in &self.logs {
+                                    ui.label(RichText::new(l).monospace().size(10.5).color(TEXT_SECONDARY));
                                 }
-                            }
-                        }
-                        if ui.add(decline).clicked() {
-                            if let Ok(mut g) = self.state.lock() {
-                                if let Some(tx) = g.decision_tx.take() {
-                                    let _ = tx.send(false);
-                                }
-                            }
-                        }
-                    });
-                });
-        }
+                            });
+                        });
+                    self.show_logs = open;
+                }
+            });
     }
 }
 
-fn draw_radar(ui: &mut egui::Ui, peers: &[Peer], elapsed: f32) {
-    let desired = egui::vec2(ui.available_width().max(260.0), 210.0);
+fn draw_radar(
+    ui: &mut egui::Ui,
+    peers: &[AirDropPeer],
+    radio_state: RadioState,
+    receiver_ready: bool,
+    elapsed: f32,
+) {
+    let desired = egui::vec2(ui.available_width().max(260.0), 220.0);
     let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
     let p = ui.painter_at(rect);
 
     p.rect_filled(rect, CornerRadius::same(8), Color32::from_rgb(9, 12, 22));
     let center = rect.center();
-    let max_r = (rect.width().min(rect.height()) * 0.44).max(40.0);
+    let max_r = (rect.width().min(rect.height()) * 0.43).max(40.0);
 
-    // Concentric AirDrop radar rings
+    let ring_col = if receiver_ready {
+        CYAN
+    } else if radio_state == RadioState::Starting {
+        YELLOW
+    } else {
+        TEXT_MUTED
+    };
+
     for f in [0.33_f32, 0.66, 1.0] {
         p.circle_stroke(
             center,
             max_r * f,
-            Stroke::new(1.0_f32, alpha(CYAN, (90.0 * (1.2 - f * 0.5)) as u8)),
+            Stroke::new(1.0_f32, alpha(ring_col, (95.0 * (1.2 - f * 0.5)) as u8)),
         );
     }
 
-    // Animated expanding sweep ring
-    let pulse = (elapsed * 0.55).fract();
-    p.circle_stroke(
-        center,
-        max_r * pulse,
-        Stroke::new(2.0_f32, alpha(CYAN, ((1.0 - pulse) * 180.0) as u8)),
+    if radio_state != RadioState::Off {
+        let pulse = (elapsed * 0.58).fract();
+        p.circle_stroke(
+            center,
+            max_r * pulse,
+            Stroke::new(2.2_f32, alpha(ring_col, ((1.0 - pulse) * 195.0) as u8)),
+        );
+    }
+
+    p.circle_filled(center, 18.0, alpha(if receiver_ready { MINT } else { MAGENTA }, 55));
+    p.circle_filled(center, 10.0, ring_col);
+    p.text(
+        center + egui::vec2(0.0, 22.0),
+        Align2::CENTER_CENTER,
+        "ARCH",
+        FontId::monospace(10.0),
+        TEXT_PRIMARY,
     );
 
-    // Center self node
-    p.circle_filled(center, 18.0, alpha(MAGENTA, 55));
-    p.circle_filled(center, 10.0, CYAN);
-    p.text(center + egui::vec2(0.0, 22.0), Align2::CENTER_CENTER, "G15", FontId::monospace(10.0), TEXT_PRIMARY);
-
-    // Peer blips around ring
     for (i, peer) in peers.iter().enumerate() {
         let ang = (i as f32 / peers.len().max(1) as f32) * TAU - 1.2;
         let pos = center + egui::Vec2::angled(ang) * (max_r * 0.72);
-        p.circle_filled(pos, 11.0, alpha(MINT, 60));
+        p.circle_filled(pos, 12.0, alpha(MINT, 60));
         p.circle_filled(pos, 5.5, MINT);
         p.text(
             pos + egui::vec2(0.0, -14.0),
             Align2::CENTER_CENTER,
-            &peer.info.alias,
+            &peer.name,
             FontId::monospace(10.0),
             MINT,
         );
-    }
-    let _ = Shape::Noop;
-}
-
-fn draw_qr(ui: &mut egui::Ui, matrix: &QrMatrix, size_px: f32) {
-    let quiet = 2usize;
-    let total = matrix.size + quiet * 2;
-    let cell = size_px / total as f32;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size_px, size_px), Sense::hover());
-    let p = ui.painter_at(rect);
-
-    p.rect_filled(rect, CornerRadius::same(6), Color32::WHITE);
-    for y in 0..matrix.size {
-        for x in 0..matrix.size {
-            if matrix.get(x, y) {
-                let cr = Rect::from_min_size(
-                    Pos2::new(
-                        rect.min.x + (x + quiet) as f32 * cell,
-                        rect.min.y + (y + quiet) as f32 * cell,
-                    ),
-                    egui::vec2(cell + 0.3, cell + 0.3),
-                );
-                p.rect_filled(cr, CornerRadius::ZERO, Color32::from_rgb(10, 12, 20));
-            }
-        }
     }
 }
 
@@ -546,29 +823,26 @@ fn apply_theme(ctx: &egui::Context) {
 
 fn main() -> eframe::Result<()> {
     let args = Args::parse();
-    let cfg = DropConfig::load();
-
+    let mut queued = Vec::new();
     if let Some(cmd) = args.cmd {
         match cmd {
-            Cmd::Url => {
-                println!("http://{}:{}/", detect_lan_ip(), cfg.port);
+            Cmd::Status => {
+                println!(
+                    "owly binary: {}",
+                    find_owly_bin()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "NOT INSTALLED (run: yay -S owly)".into())
+                );
+                println!(
+                    "owlyd service: {}",
+                    if check_owlyd_active() { "active" } else { "inactive" }
+                );
+                return Ok(());
             }
-            Cmd::Daemon => {
-                let port = cfg.port;
-                let mut dcfg = cfg;
-                dcfg.auto_accept = true;
-                let state = Arc::new(Mutex::new(ServerState::new(dcfg)));
-                if let Err(err) = start_services(state, port) {
-                    eprintln!("error: {err}");
-                    std::process::exit(1);
-                }
-                println!("arch-drop daemon listening on http://{}:{port}/", detect_lan_ip());
-                loop {
-                    thread::sleep(Duration::from_secs(3600));
-                }
+            Cmd::Send { files } => {
+                queued = files;
             }
         }
-        return Ok(());
     }
 
     let options = eframe::NativeOptions {
@@ -583,6 +857,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         APP_NAME,
         options,
-        Box::new(|cc| Ok(Box::new(DropApp::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(ArchDropApp::new(cc, queued)))),
     )
 }

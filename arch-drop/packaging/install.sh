@@ -18,7 +18,7 @@ sudo install -Dm644 "$SCRIPT_DIR/arch-drop.desktop" /usr/local/share/application
 
 echo ""
 echo "Installed arch-drop!"
-echo "  GUI:    arch-drop"
-echo "  Daemon: arch-drop daemon"
-echo "  URL:    arch-drop url"
-echo "  Firewall note: allow TCP+UDP port 53317 on your LAN if ufw/firewalld is enabled."
+echo "  Check backend: arch-drop status"
+echo "  If owly isn't installed yet:"
+echo "    yay -S owly"
+echo "    sudo systemctl enable --now owlyd"
