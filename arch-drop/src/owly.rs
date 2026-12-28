@@ -137,7 +137,16 @@ pub fn find_owly_bin() -> Option<PathBuf> {
     }
 }
 
-/// Detect whether `owlyd` daemon socket is present/running.
+/// Check if the installed `owly` version supports `--json` (added after 0.5.0).
+pub fn detect_json_support(owly_bin: &Path) -> bool {
+    Command::new(owly_bin)
+        .args(["radio", "up", "--help"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains("--json"))
+        .unwrap_or(false)
+}
+
+/// Detect whether `owlyd` daemon is active.
 pub fn check_owlyd_active() -> bool {
     Command::new("systemctl")
         .args(["is-active", "--quiet", "owlyd"])
@@ -146,10 +155,12 @@ pub fn check_owlyd_active() -> bool {
         .unwrap_or(false)
 }
 
-/// Manages the lifecycle of `owly radio up --json` and `owly receive --json` cleanly.
-/// Always sends SIGTERM on stop/drop so Wi-Fi is faithfully restored on Intel `iwlwifi`!
+/// Manages the lifecycle of `owly radio up` and `owly receive` cleanly.
+/// Automatically supports BOTH `owly 0.5.0` (standard CLI + awdl0 polling + y/n stdin)
+/// AND newer `owly` builds with `--json` Lines output!
 pub struct OwlySession {
     owly_bin: PathBuf,
+    use_json: bool,
     radio_child: Option<Child>,
     recv_child: Option<Child>,
     recv_stdin: Option<ChildStdin>,
@@ -158,8 +169,15 @@ pub struct OwlySession {
 
 impl OwlySession {
     pub fn new(owly_bin: PathBuf, tx: Sender<OwlyEvent>) -> Self {
+        let use_json = detect_json_support(&owly_bin);
+        let _ = tx.send(OwlyEvent::Log(format!(
+            "detected {} ({})",
+            owly_bin.display(),
+            if use_json { "json mode" } else { "owly 0.5.x cli mode" }
+        )));
         Self {
             owly_bin,
+            use_json,
             radio_child: None,
             recv_child: None,
             recv_stdin: None,
@@ -175,29 +193,85 @@ impl OwlySession {
         if self.radio_child.is_some() {
             return Ok(());
         }
-        let mut child = Command::new(&self.owly_bin)
-            .args(["radio", "up", "--json"])
-            .stdin(Stdio::null())
+        let mut cmd = Command::new(&self.owly_bin);
+        cmd.args(["radio", "up"]);
+        if self.use_json {
+            cmd.arg("--json");
+        }
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("failed to launch owly radio up: {e}"))?;
 
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
+        let use_json = self.use_json;
         let tx = self.tx.clone();
-        if let Some(out) = stdout {
+
+        if use_json {
+            if let Some(out) = stdout {
+                thread::spawn(move || {
+                    for line in BufReader::new(out).lines().map_while(Result::ok) {
+                        if let Ok(ev) = serde_json::from_str::<RawEvent>(&line) {
+                            if ev.event == "ready" {
+                                let _ = tx.send(OwlyEvent::RadioReady);
+                            }
+                        } else if !line.trim().is_empty() {
+                            let _ = tx.send(OwlyEvent::Log(format!("radio: {}", line.trim())));
+                        }
+                    }
+                    let _ = tx.send(OwlyEvent::RadioStopped("Radio exited".into()));
+                });
+            }
+        } else {
+            // owly 0.5.0: monitor stdout AND poll /sys/class/net/awdl0 for readiness
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+            let tx_poll = tx.clone();
             thread::spawn(move || {
-                for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    if let Ok(ev) = serde_json::from_str::<RawEvent>(&line) {
-                        if ev.event == "ready" {
+                let mut sent_ready = false;
+                for _ in 0..80 {
+                    if ready_rx.try_recv().is_ok() {
+                        return;
+                    }
+                    if Path::new("/sys/class/net/awdl0").exists() && !sent_ready {
+                        sent_ready = true;
+                        let _ = tx_poll.send(OwlyEvent::RadioReady);
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(250));
+                }
+            });
+
+            if let Some(out) = stdout {
+                thread::spawn(move || {
+                    let mut signaled = false;
+                    for line in BufReader::new(out).lines().map_while(Result::ok) {
+                        let t = line.trim();
+                        if t.is_empty() {
+                            continue;
+                        }
+                        let _ = tx.send(OwlyEvent::Log(format!("radio: {t}")));
+                        let low = t.to_lowercase();
+                        if !signaled
+                            && (low.contains("awdl0")
+                                || low.contains("ready")
+                                || low.contains("holding")
+                                || low.contains("is up"))
+                        {
+                            signaled = true;
+                            let _ = ready_tx.send(());
                             let _ = tx.send(OwlyEvent::RadioReady);
                         }
                     }
-                }
-                let _ = tx.send(OwlyEvent::RadioStopped("Radio exited".into()));
-            });
+                    let _ = ready_tx.send(());
+                    let _ = tx.send(OwlyEvent::RadioStopped("Radio exited".into()));
+                });
+            }
         }
+
         let tx_err = self.tx.clone();
         if let Some(err) = stderr {
             thread::spawn(move || {
@@ -219,10 +293,15 @@ impl OwlySession {
         let _ = std::fs::create_dir_all(save_dir);
 
         let mut cmd = Command::new(&self.owly_bin);
-        cmd.args(["receive", "--json", "--dir"])
+        cmd.arg("receive");
+        if self.use_json {
+            cmd.arg("--json");
+        }
+        cmd.arg("--dir")
             .arg(save_dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+
         if auto_accept {
             cmd.arg("--accept");
             cmd.stdin(Stdio::null());
@@ -236,47 +315,92 @@ impl OwlySession {
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
+        let use_json = self.use_json;
+        let save_dir_owned = save_dir.to_path_buf();
 
         let tx = self.tx.clone();
         if let Some(out) = stdout {
             thread::spawn(move || {
-                for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    let Ok(ev) = serde_json::from_str::<RawEvent>(&line) else {
-                        continue;
-                    };
-                    match ev.event.as_str() {
-                        "ready" => {
-                            let _ = tx.send(OwlyEvent::ReceiverReady);
+                if use_json {
+                    for line in BufReader::new(out).lines().map_while(Result::ok) {
+                        let Ok(ev) = serde_json::from_str::<RawEvent>(&line) else {
+                            if !line.trim().is_empty() {
+                                let _ = tx.send(OwlyEvent::Log(format!("recv: {}", line.trim())));
+                            }
+                            continue;
+                        };
+                        match ev.event.as_str() {
+                            "ready" => {
+                                let _ = tx.send(OwlyEvent::ReceiverReady);
+                            }
+                            "request" => {
+                                let id = ev.id.and_then(|v| v.as_u64()).unwrap_or(0);
+                                let sender = ev.sender.unwrap_or_else(|| "iPhone".into());
+                                let timeout_secs = ev.timeout.unwrap_or(15);
+                                let _ = tx.send(OwlyEvent::Request(IncomingRequest {
+                                    id,
+                                    sender,
+                                    items: ev.items,
+                                    timeout_secs,
+                                    received_at: Instant::now(),
+                                }));
+                            }
+                            "withdrawn" => {
+                                if let Some(id) = ev.id.and_then(|v| v.as_u64()) {
+                                    let _ = tx.send(OwlyEvent::Withdrawn(id));
+                                }
+                            }
+                            "received" => {
+                                let paths = ev.paths.into_iter().map(PathBuf::from).collect();
+                                let _ = tx.send(OwlyEvent::Received { paths });
+                            }
+                            "urls" => {
+                                let _ = tx.send(OwlyEvent::Urls { urls: ev.urls });
+                            }
+                            "failed" => {
+                                let reason = ev.reason.unwrap_or_else(|| "unknown error".into());
+                                let _ = tx.send(OwlyEvent::TransferFailed { reason });
+                            }
+                            _ => {}
                         }
-                        "request" => {
-                            let id = ev.id.and_then(|v| v.as_u64()).unwrap_or(0);
-                            let sender = ev.sender.unwrap_or_else(|| "iPhone".into());
-                            let timeout_secs = ev.timeout.unwrap_or(15);
+                    }
+                } else {
+                    // owly 0.5.0 plain CLI parser
+                    let _ = tx.send(OwlyEvent::ReceiverReady);
+                    let mut req_seq = 1u64;
+                    for line in BufReader::new(out).lines().map_while(Result::ok) {
+                        let t = line.trim();
+                        if t.is_empty() {
+                            continue;
+                        }
+                        let _ = tx.send(OwlyEvent::Log(format!("recv: {t}")));
+                        let low = t.to_lowercase();
+                        if low.contains("accept") || low.contains("[y/n]") || low.contains("wants to send") {
+                            req_seq += 1;
                             let _ = tx.send(OwlyEvent::Request(IncomingRequest {
-                                id,
-                                sender,
-                                items: ev.items,
-                                timeout_secs,
+                                id: req_seq,
+                                sender: "iPhone / Apple Device".into(),
+                                items: vec![t.to_string()],
+                                timeout_secs: 15,
                                 received_at: Instant::now(),
                             }));
-                        }
-                        "withdrawn" => {
-                            if let Some(id) = ev.id.and_then(|v| v.as_u64()) {
-                                let _ = tx.send(OwlyEvent::Withdrawn(id));
+                        } else if low.contains("saved") || low.contains("received") {
+                            // Try extracting filename from output line
+                            let name = t.split_whitespace().last().unwrap_or("file");
+                            let candidate = save_dir_owned.join(name);
+                            let paths = if candidate.exists() {
+                                vec![candidate]
+                            } else {
+                                vec![]
+                            };
+                            if !paths.is_empty() {
+                                let _ = tx.send(OwlyEvent::Received { paths });
                             }
+                        } else if low.contains("failed") || low.contains("error") {
+                            let _ = tx.send(OwlyEvent::TransferFailed {
+                                reason: t.to_string(),
+                            });
                         }
-                        "received" => {
-                            let paths = ev.paths.into_iter().map(PathBuf::from).collect();
-                            let _ = tx.send(OwlyEvent::Received { paths });
-                        }
-                        "urls" => {
-                            let _ = tx.send(OwlyEvent::Urls { urls: ev.urls });
-                        }
-                        "failed" => {
-                            let reason = ev.reason.unwrap_or_else(|| "unknown error".into());
-                            let _ = tx.send(OwlyEvent::TransferFailed { reason });
-                        }
-                        _ => {}
                     }
                 }
                 let _ = tx.send(OwlyEvent::ReceiverStopped("Receiver stopped".into()));
@@ -302,7 +426,13 @@ impl OwlySession {
 
     pub fn respond_request(&mut self, id: u64, accept: bool) {
         if let Some(stdin) = &mut self.recv_stdin {
-            let line = format!("{{\"id\":{id},\"accept\":{accept}}}\n");
+            let line = if self.use_json {
+                format!("{{\"id\":{id},\"accept\":{accept}}}\n")
+            } else if accept {
+                "y\n".to_string()
+            } else {
+                "n\n".to_string()
+            };
             let _ = stdin.write_all(line.as_bytes());
             let _ = stdin.flush();
         }
@@ -310,36 +440,59 @@ impl OwlySession {
 
     pub fn browse(&self, seconds: u32) {
         let bin = self.owly_bin.clone();
+        let use_json = self.use_json;
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let Ok(mut child) = Command::new(bin)
-                .args(["browse", "--json", "--seconds", &seconds.to_string()])
+            let mut cmd = Command::new(bin);
+            cmd.arg("browse");
+            if use_json {
+                cmd.arg("--json");
+            }
+            cmd.args(["--seconds", &seconds.to_string()])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-            else {
+                .stderr(Stdio::piped());
+
+            let Ok(mut child) = cmd.spawn() else {
                 let _ = tx.send(OwlyEvent::BrowseFinished);
                 return;
             };
 
             if let Some(out) = child.stdout.take() {
                 for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    let Ok(ev) = serde_json::from_str::<RawEvent>(&line) else {
+                    let t = line.trim();
+                    if t.is_empty() {
                         continue;
-                    };
-                    if ev.event == "receiver" {
-                        let id = ev
-                            .id
-                            .and_then(|v| v.as_str().map(|s| s.to_string()))
-                            .unwrap_or_default();
-                        let name = ev.name.unwrap_or_else(|| "Apple Device".into());
-                        let address = ev.address.unwrap_or_default();
-                        if !id.is_empty() {
+                    }
+                    if use_json {
+                        if let Ok(ev) = serde_json::from_str::<RawEvent>(t) {
+                            if ev.event == "receiver" {
+                                let id = ev
+                                    .id
+                                    .and_then(|v| v.as_str().map(|s| s.to_string()))
+                                    .unwrap_or_default();
+                                let name = ev.name.unwrap_or_else(|| "Apple Device".into());
+                                let address = ev.address.unwrap_or_default();
+                                if !id.is_empty() {
+                                    let _ = tx.send(OwlyEvent::PeerFound(AirDropPeer {
+                                        id,
+                                        name,
+                                        address,
+                                    }));
+                                }
+                            }
+                        }
+                    } else {
+                        let _ = tx.send(OwlyEvent::Log(format!("browse: {t}")));
+                        // Plain owly 0.5.0 output typically lists receiver name + id/address
+                        let parts: Vec<&str> = t.split_whitespace().collect();
+                        if parts.len() >= 2 && !t.starts_with("Browsing") && !t.starts_with("No ") {
+                            let id = parts[0].to_string();
+                            let name = parts[1..].join(" ");
                             let _ = tx.send(OwlyEvent::PeerFound(AirDropPeer {
-                                id,
+                                id: id.clone(),
                                 name,
-                                address,
+                                address: id,
                             }));
                         }
                     }
@@ -404,7 +557,6 @@ impl OwlySession {
     }
 
     pub fn stop_receiver(&mut self) {
-        // Closing stdin tells `owly receive --json` to cleanly decline pending requests & exit.
         self.recv_stdin.take();
         if let Some(mut child) = self.recv_child.take() {
             terminate_gracefully(&mut child);
