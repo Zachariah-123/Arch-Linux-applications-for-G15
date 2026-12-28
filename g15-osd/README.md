@@ -1,6 +1,6 @@
-# `g15-osd` — macOS-Style Volume & Brightness HUD
+# `g15-osd` — Cyberpunk × macOS Volume & Brightness HUD
 
-A lightweight, pure-Rust Wayland **`wlr-layer-shell`** on-screen display for **Hyprland**, featuring Apple macOS-style frosted-glass visuals and spring-damped animations.
+A lightweight, pure-Rust Wayland **`wlr-layer-shell`** on-screen display for **Hyprland**, combining Apple macOS frosted-glass squircle motion with a **Cyberpunk 2077** neon theme, CRT scanlines, corner brackets, and angular SDF icons.
 
 ## Features
 - **Zero-lag, 0 MB idle RAM**: Spawns on demand via `wl_shm` (no GTK/WebKit/GPU warmup) and exits cleanly after fading out.
