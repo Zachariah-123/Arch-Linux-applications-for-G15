@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::Sender;
@@ -75,6 +75,14 @@ pub struct IncomingRequest {
 }
 
 #[derive(Debug, Clone)]
+pub struct SendProgress {
+    pub label: String,
+    pub stage: String,
+    pub sent: u64,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone)]
 pub struct TransferRecord {
     pub label: String,
     pub path: Option<PathBuf>,
@@ -96,7 +104,13 @@ pub enum OwlyEvent {
     TransferFailed { reason: String },
     PeerFound(AirDropPeer),
     BrowseFinished,
-    SendResult { ok: bool, message: String, peer_name: String, file_label: String },
+    SendProgress(SendProgress),
+    SendResult {
+        ok: bool,
+        message: String,
+        peer_name: String,
+        file_label: String,
+    },
     Log(String),
 }
 
@@ -123,7 +137,6 @@ struct RawEvent {
     address: Option<String>,
 }
 
-/// Detect whether `owly` CLI is installed on PATH.
 pub fn find_owly_bin() -> Option<PathBuf> {
     let out = Command::new("which").arg("owly").output().ok()?;
     if !out.status.success() {
@@ -137,7 +150,6 @@ pub fn find_owly_bin() -> Option<PathBuf> {
     }
 }
 
-/// Check if the installed `owly` version supports `--json` (added after 0.5.0).
 pub fn detect_json_support(owly_bin: &Path) -> bool {
     Command::new(owly_bin)
         .args(["radio", "up", "--help"])
@@ -146,7 +158,6 @@ pub fn detect_json_support(owly_bin: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Detect whether `owlyd` daemon is active.
 pub fn check_owlyd_active() -> bool {
     Command::new("systemctl")
         .args(["is-active", "--quiet", "owlyd"])
@@ -155,9 +166,59 @@ pub fn check_owlyd_active() -> bool {
         .unwrap_or(false)
 }
 
-/// Manages the lifecycle of `owly radio up` and `owly receive` cleanly.
-/// Automatically supports BOTH `owly 0.5.0` (standard CLI + awdl0 polling + y/n stdin)
-/// AND newer `owly` builds with `--json` Lines output!
+pub fn human_size(bytes: u64) -> String {
+    if bytes >= 1_073_741_824 {
+        format!("{:.2} GB", bytes as f64 / 1_073_741_824.0)
+    } else if bytes >= 1_048_576 {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+    } else if bytes >= 1024 {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Parse a line from `owly 0.5.0 browse`:
+/// `{:<14} {:?} ({})` -> e.g. `0123456789ab   "Sarosh's iPhone" ([fe80::1%4]:8770)`
+fn parse_browse_line(line: &str) -> Option<AirDropPeer> {
+    let t = line.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let first_space = t.find(char::is_whitespace)?;
+    let id = t[..first_space].trim().to_string();
+    let rest = t[first_space..].trim();
+    // Extract quoted name if present
+    let (name, after_name) = if let Some(inner) = rest.strip_prefix('"') {
+        let end_q = inner.rfind('"')?;
+        (unescape_debug(&inner[..end_q]), inner[end_q + 1..].trim())
+    } else {
+        (rest.to_string(), "")
+    };
+    let address = after_name
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .unwrap_or(after_name)
+        .to_string();
+    if id.is_empty() {
+        return None;
+    }
+    Some(AirDropPeer { id, name, address })
+}
+
+fn unescape_debug(s: &str) -> String {
+    s.replace("\\\"", "\"").replace("\\\\", "\\")
+}
+
+/// Parse `\r<sent> / <total> bytes` progress chunk from `owly 0.5.0 send` stderr.
+fn parse_progress_line(line: &str) -> Option<(u64, u64)> {
+    let t = line.trim().strip_suffix("bytes")?.trim();
+    let (left, right) = t.split_once('/')?;
+    let sent = left.trim().parse::<u64>().ok()?;
+    let total = right.trim().parse::<u64>().ok()?;
+    Some((sent, total))
+}
+
 pub struct OwlySession {
     owly_bin: PathBuf,
     use_json: bool,
@@ -227,7 +288,6 @@ impl OwlySession {
                 });
             }
         } else {
-            // owly 0.5.0: monitor stdout AND poll /sys/class/net/awdl0 for readiness
             let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
             let tx_poll = tx.clone();
             thread::spawn(move || {
@@ -314,7 +374,6 @@ impl OwlySession {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let use_json = self.use_json;
-        let save_dir_owned = save_dir.to_path_buf();
 
         let tx = self.tx.clone();
         if let Some(out) = stdout {
@@ -322,9 +381,6 @@ impl OwlySession {
                 if use_json {
                     for line in BufReader::new(out).lines().map_while(Result::ok) {
                         let Ok(ev) = serde_json::from_str::<RawEvent>(&line) else {
-                            if !line.trim().is_empty() {
-                                let _ = tx.send(OwlyEvent::Log(format!("recv: {}", line.trim())));
-                            }
                             continue;
                         };
                         match ev.event.as_str() {
@@ -363,41 +419,20 @@ impl OwlySession {
                         }
                     }
                 } else {
-                    // owly 0.5.0 plain CLI parser
+                    // owly 0.5.0 stdout prints each committed file path (or quoted URL)
                     let _ = tx.send(OwlyEvent::ReceiverReady);
-                    let mut req_seq = 1u64;
                     for line in BufReader::new(out).lines().map_while(Result::ok) {
                         let t = line.trim();
                         if t.is_empty() {
                             continue;
                         }
                         let _ = tx.send(OwlyEvent::Log(format!("recv: {t}")));
-                        let low = t.to_lowercase();
-                        if low.contains("accept") || low.contains("[y/n]") || low.contains("wants to send") {
-                            req_seq += 1;
-                            let _ = tx.send(OwlyEvent::Request(IncomingRequest {
-                                id: req_seq,
-                                sender: "iPhone / Apple Device".into(),
-                                items: vec![t.to_string()],
-                                timeout_secs: 15,
-                                received_at: Instant::now(),
-                            }));
-                        } else if low.contains("saved") || low.contains("received") {
-                            // Try extracting filename from output line
-                            let name = t.split_whitespace().last().unwrap_or("file");
-                            let candidate = save_dir_owned.join(name);
-                            let paths = if candidate.exists() {
-                                vec![candidate]
-                            } else {
-                                vec![]
-                            };
-                            if !paths.is_empty() {
-                                let _ = tx.send(OwlyEvent::Received { paths });
-                            }
-                        } else if low.contains("failed") || low.contains("error") {
-                            let _ = tx.send(OwlyEvent::TransferFailed {
-                                reason: t.to_string(),
-                            });
+                        let p = PathBuf::from(t);
+                        if p.exists() {
+                            let _ = tx.send(OwlyEvent::Received { paths: vec![p] });
+                        } else if t.starts_with('"') && t.ends_with('"') {
+                            let u = unescape_debug(&t[1..t.len() - 1]);
+                            let _ = tx.send(OwlyEvent::Urls { urls: vec![u] });
                         }
                     }
                 }
@@ -405,13 +440,81 @@ impl OwlySession {
             });
         }
 
+        // owly 0.5.0 prints incoming approval prompts to STDERR (`"iPhone" (...) wants to send:`, `accept? [y/N] `)
         let tx_err = self.tx.clone();
         if let Some(err) = stderr {
             thread::spawn(move || {
-                for line in BufReader::new(err).lines().map_while(Result::ok) {
-                    let t = line.trim();
-                    if !t.is_empty() {
-                        let _ = tx_err.send(OwlyEvent::Log(format!("recv: {t}")));
+                let mut reader = BufReader::new(err);
+                let mut byte_buf = Vec::new();
+                let mut tmp = [0u8; 256];
+                let mut pending_sender: Option<String> = None;
+                let mut pending_items: Vec<String> = Vec::new();
+                let mut req_seq = 1u64;
+
+                loop {
+                    let Ok(n) = reader.read(&mut tmp) else { break };
+                    if n == 0 {
+                        break;
+                    }
+                    byte_buf.extend_from_slice(&tmp[..n]);
+
+                    // Flush complete lines or trailing `accept? [y/N] ` prompt
+                    loop {
+                        let text = String::from_utf8_lossy(&byte_buf).into_owned();
+                        if let Some(nl) = text.find('\n') {
+                            let line = text[..nl].trim().to_string();
+                            byte_buf.drain(..=nl);
+                            if line.is_empty() {
+                                continue;
+                            }
+                            let _ = tx_err.send(OwlyEvent::Log(format!("recv: {line}")));
+                            if use_json {
+                                continue;
+                            }
+                            if let Some(idx) = line.find("wants to send:") {
+                                let header = line[..idx].trim();
+                                let sender = header
+                                    .strip_prefix('"')
+                                    .and_then(|s| s.split_once('"').map(|(a, _)| unescape_debug(a)))
+                                    .unwrap_or_else(|| header.to_string());
+                                pending_sender = Some(sender);
+                                pending_items.clear();
+                            } else if pending_sender.is_some()
+                                && !line.starts_with("accept?")
+                                && !line.starts_with("timed out")
+                            {
+                                pending_items.push(line.trim().to_string());
+                            } else if line.contains("withdrawn") || line.contains("timed out") {
+                                pending_sender = None;
+                                pending_items.clear();
+                                let _ = tx_err.send(OwlyEvent::Withdrawn(req_seq));
+                            } else if let Some(reason) = line.strip_prefix("transfer failed:") {
+                                let _ = tx_err.send(OwlyEvent::TransferFailed {
+                                    reason: reason.trim().to_string(),
+                                });
+                            }
+                        } else if !use_json && text.contains("accept? [y/N]") {
+                            let _ = tx_err.send(OwlyEvent::Log("recv: accept? [y/N]".into()));
+                            byte_buf.clear();
+                            req_seq += 1;
+                            let sender = pending_sender
+                                .take()
+                                .unwrap_or_else(|| "Apple Device".into());
+                            let items = if pending_items.is_empty() {
+                                vec!["AirDrop item".into()]
+                            } else {
+                                std::mem::take(&mut pending_items)
+                            };
+                            let _ = tx_err.send(OwlyEvent::Request(IncomingRequest {
+                                id: req_seq,
+                                sender,
+                                items,
+                                timeout_secs: 15,
+                                received_at: Instant::now(),
+                            }));
+                        } else {
+                            break;
+                        }
                     }
                 }
             });
@@ -480,19 +583,14 @@ impl OwlySession {
                                 }
                             }
                         }
+                    } else if let Some(peer) = parse_browse_line(t) {
+                        let _ = tx.send(OwlyEvent::Log(format!(
+                            "found: {} ({})",
+                            peer.name, peer.address
+                        )));
+                        let _ = tx.send(OwlyEvent::PeerFound(peer));
                     } else {
                         let _ = tx.send(OwlyEvent::Log(format!("browse: {t}")));
-                        // Plain owly 0.5.0 output typically lists receiver name + id/address
-                        let parts: Vec<&str> = t.split_whitespace().collect();
-                        if parts.len() >= 2 && !t.starts_with("Browsing") && !t.starts_with("No ") {
-                            let id = parts[0].to_string();
-                            let name = parts[1..].join(" ");
-                            let _ = tx.send(OwlyEvent::PeerFound(AirDropPeer {
-                                id: id.clone(),
-                                name,
-                                address: id,
-                            }));
-                        }
                     }
                 }
             }
@@ -501,10 +599,20 @@ impl OwlySession {
         });
     }
 
-    pub fn send_files(&self, peer_id: String, peer_name: String, files: Vec<PathBuf>) {
+    /// Send files (or a URL) to a specific peer or the first nearby receiver (`peer_id = None`).
+    /// Streams real-time byte progress from `owly send` stderr (`\r<sent> / <total> bytes`).
+    pub fn send_payload(
+        &self,
+        peer_id: Option<String>,
+        peer_name: String,
+        files: Vec<PathBuf>,
+        url: Option<String>,
+    ) {
         let bin = self.owly_bin.clone();
         let tx = self.tx.clone();
-        let file_label = if files.len() == 1 {
+        let file_label = if let Some(ref u) = url {
+            u.clone()
+        } else if files.len() == 1 {
             files[0]
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -516,28 +624,137 @@ impl OwlySession {
 
         thread::spawn(move || {
             let mut cmd = Command::new(bin);
-            cmd.args(["send", "--to", &peer_id, "--"]);
-            for f in &files {
-                cmd.arg(f);
+            cmd.arg("send");
+            if let Some(ref id) = peer_id {
+                cmd.args(["--to", id]);
             }
-            match cmd.output() {
-                Ok(out) if out.status.success() => {
+            if let Some(ref u) = url {
+                cmd.args(["--url", u]);
+            } else {
+                cmd.arg("--");
+                for f in &files {
+                    cmd.arg(f);
+                }
+            }
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+
+            let _ = tx.send(OwlyEvent::SendProgress(SendProgress {
+                label: file_label.clone(),
+                stage: format!("Looking for {peer_name}..."),
+                sent: 0,
+                total: 0,
+            }));
+
+            let mut child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = tx.send(OwlyEvent::SendResult {
+                        ok: false,
+                        message: format!("Failed to launch owly send: {e}"),
+                        peer_name,
+                        file_label,
+                    });
+                    return;
+                }
+            };
+
+            let stderr = child.stderr.take();
+            let tx_err = tx.clone();
+            let lbl_err = file_label.clone();
+            let err_handle = stderr.map(|err| {
+                thread::spawn(move || {
+                    let mut reader = BufReader::new(err);
+                    let mut acc = String::new();
+                    let mut chunk = [0u8; 256];
+                    let mut last_err_line = String::new();
+
+                    loop {
+                        let Ok(n) = reader.read(&mut chunk) else { break };
+                        if n == 0 {
+                            break;
+                        }
+                        acc.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                        while let Some(pos) = acc.find(['\n', '\r']) {
+                            let line = acc[..pos].trim().to_string();
+                            acc.drain(..=pos);
+                            if line.is_empty() {
+                                continue;
+                            }
+                            if let Some((sent, total)) = parse_progress_line(&line) {
+                                let _ = tx_err.send(OwlyEvent::SendProgress(SendProgress {
+                                    label: lbl_err.clone(),
+                                    stage: "Transferring...".into(),
+                                    sent,
+                                    total,
+                                }));
+                            } else {
+                                let _ = tx_err.send(OwlyEvent::Log(format!("send: {line}")));
+                                if line.starts_with("sending to") {
+                                    let _ = tx_err.send(OwlyEvent::SendProgress(SendProgress {
+                                        label: lbl_err.clone(),
+                                        stage: "Waiting for iPhone to accept...".into(),
+                                        sent: 0,
+                                        total: 0,
+                                    }));
+                                } else if line == "accepted" {
+                                    let _ = tx_err.send(OwlyEvent::SendProgress(SendProgress {
+                                        label: lbl_err.clone(),
+                                        stage: "Accepted! Sending...".into(),
+                                        sent: 0,
+                                        total: 0,
+                                    }));
+                                } else {
+                                    last_err_line = line;
+                                }
+                            }
+                        }
+                    }
+                    last_err_line
+                })
+            });
+
+            let mut stdout_str = String::new();
+            if let Some(mut out) = child.stdout.take() {
+                let _ = out.read_to_string(&mut stdout_str);
+            }
+            let status = child.wait();
+            let last_err = err_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+
+            let out_trim = stdout_str.trim();
+            match status {
+                Ok(s) if s.success() || out_trim == "delivered" => {
                     let _ = tx.send(OwlyEvent::SendResult {
                         ok: true,
-                        message: format!("AirDropped {file_label} to {peer_name}"),
+                        message: format!("Delivered {file_label} to {peer_name}"),
                         peer_name,
                         file_label,
                     });
                 }
-                Ok(out) => {
-                    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                Ok(_) if out_trim == "declined" => {
                     let _ = tx.send(OwlyEvent::SendResult {
                         ok: false,
-                        message: if err.is_empty() {
-                            format!("Send failed (exit {:?})", out.status.code())
-                        } else {
-                            err
-                        },
+                        message: format!("{peer_name} declined {file_label}"),
+                        peer_name,
+                        file_label,
+                    });
+                }
+                Ok(_) => {
+                    let reason = if let Some(r) = out_trim.strip_prefix("failed:") {
+                        r.trim().to_string()
+                    } else if !last_err.is_empty() {
+                        last_err
+                    } else if !out_trim.is_empty() {
+                        out_trim.to_string()
+                    } else {
+                        "Send failed (check LOGS)".into()
+                    };
+                    let _ = tx.send(OwlyEvent::SendResult {
+                        ok: false,
+                        message: reason,
                         peer_name,
                         file_label,
                     });
@@ -545,7 +762,7 @@ impl OwlySession {
                 Err(e) => {
                     let _ = tx.send(OwlyEvent::SendResult {
                         ok: false,
-                        message: format!("Failed to invoke owly send: {e}"),
+                        message: format!("Wait error: {e}"),
                         peer_name,
                         file_label,
                     });
@@ -598,4 +815,22 @@ pub fn notify(enabled: bool, title: &str, body: &str) {
         return;
     }
     let _ = Command::new("notify-send").args([title, body]).spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_owly_050_browse_line() {
+        let p = parse_browse_line(r#"0123456789ab   "Sarosh's iPhone" ([fe80::1%4]:8770)"#).unwrap();
+        assert_eq!(p.id, "0123456789ab");
+        assert_eq!(p.name, "Sarosh's iPhone");
+        assert_eq!(p.address, "[fe80::1%4]:8770");
+    }
+
+    #[test]
+    fn parses_owly_050_send_progress() {
+        assert_eq!(parse_progress_line("1024 / 4096 bytes"), Some((1024, 4096)));
+    }
 }
